@@ -485,7 +485,7 @@ local function packGrid(items, gridW, gridH)
 	return placed, overflow
 end
 
---[[ 锁定标记：WarehouseGrid 每次重建都会 Destroy 全部子对象，所以每帧渲染后都要重打一遍。
+--[[ 锁定标记：WarehouseGrid 现在按格增量重建（未变的格子复用实例），所以对复用的格子也要补打一遍。
 	幂等：已存在就复用，解锁就删掉。左下角由选中徽章（绿点）占着，这里放右上角红色角标 + 红描边。]]
 local function stampLock(box, locked)
 	local stroke = box:FindFirstChild("LockStroke")

@@ -72,6 +72,10 @@ Config.Economy = {
 	-- B2：败局补偿（房间结算失败时给败方）
 	LOSS_XP = 5,                 -- 输掉一轮也保底给的经验
 	LOSS_FEE_REFUND_RATIO = 0.4, -- 退还房费的比例（结算时向下取整）
+	-- 中标预留（单点校验）：中标后把 pendingPayment 从"可花费余额"里圈走，
+	-- 清点窗口内任何 spendCoins 都碰不到这笔钱（不再需要逐 Remote 白名单）。
+	-- false = 一键回退旧语义（不预留、不释放，只保留 resolveBid 的余额校验）。
+	RESERVE_COINS_ENABLED = true,
 	-- 批 7：NPC 拟人化出价（所有数值集中在这里，逻辑里不硬编码）
 	NPC_THINK_MIN = 1.2,          -- 每次决策的思考时间下限（秒）
 	NPC_THINK_MAX = 3.5,          -- 每次决策的思考时间上限（秒）

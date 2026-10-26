@@ -179,7 +179,7 @@ Bid 记录字段是 `bidderUserId`，而我上一版写成 `bid.userId` → `did
 请在**读完 §2 的改动**之后回答，每条都必须引用 `文件:行号` + 代码片段，没证据的结论请不要写。
 
 ### A. 环形倒计时的正确性
-1. `UIBuilder.ringTimer` 用 24 个旋转 `Frame` 拼环——**在 45° 与 135° 的四个斜向段落会不会出现明显缝隙或重叠**？几何上给出判据（`thickness` 5px、`size 1.9×thickness`）。
+1. `UIBuilder.ringTimer` 用 24 个旋转 `Frame` 拼环——**在 45° 与 135° 的四个斜向段落会不会出现明显缝隙或重叠**？几何上给出判据（`thickness` 5px、`size 2.2×thickness`）。
 2. `setFraction` 的 `lit = ceil(fraction * segments)`：剩余 0.4 秒时显示 1 段还是 0 段？边界是否符合"最后一刻还在亮"的直觉。
 3. 环形每秒重绘 24 个 `BackgroundColor3` —— **是否值得改成只在 `lit` 变化时写**（现在已经是这样，请确认没有遗漏）。
 

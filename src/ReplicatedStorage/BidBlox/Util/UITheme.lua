@@ -103,12 +103,14 @@ function UITheme.button(props)
 		local scale = Instance.new("UIScale")
 		scale.Scale = 1
 		scale.Parent = button
+		-- 按压/回弹都用 Sine.Out：Back 会过冲到 1.05 左右，贴边的按钮会有一两像素裁边。
+		-- 弹窗入场（UIBuilder.popIn）保留 Back，那是唯一需要"夸张"的地方。
 		local function pressDown()
 			if not button.Active then return end
-			Util.tween(scale, { Scale = 0.94 }, 0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			Util.tween(scale, { Scale = 0.94 }, 0.07, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
 		end
 		local function pressUp()
-			Util.tween(scale, { Scale = 1 }, 0.15, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			Util.tween(scale, { Scale = 1 }, 0.15, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
 		end
 		button.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1

@@ -44,6 +44,104 @@ AuctionRoom.Phases = {
 	Expired = "Expired",
 }
 
+-- ===== 预留余额（单点校验）=====
+
+--[[
+	中标之后、真正扣款（commitHaul）之前，这笔钱必须"看得见但花不掉"。
+
+	以前是靠 Bootstrap 里按阶段拒绝 SellItem / SellItems / BuyUpgrade 一个个打补丁：
+	堵不全（MarketplaceBuy / TradeOut / RoomEntryFee 都是花钱入口），也会误伤正常操作。
+	现在改成 PlayerData.reservedCoins 单点校验 —— spendCoins 只认「可用余额」，
+	任何花钱入口都自动被卡住，不需要逐个 Remote 白名单。
+
+	Config.Economy.RESERVE_COINS_ENABLED = false 时整体退回旧语义（不预留、不释放）。
+]]
+local function reserveEnabled()
+	return Config.Economy.RESERVE_COINS_ENABLED ~= false
+end
+
+--[[
+	释放某个玩家在本房间上的预留。
+
+	容错是必须的：玩家可能已经掉线、档案可能已经被回收（data == nil），
+	这种情况下也不许抛错 —— 清理路径往往是在 pcall / 结算尾声里跑的。
+
+	userId == 0（NPC 赢 / 无人出价）或 amount <= 0 时什么都不做。
+]]
+local function clearReservation(self, userId, amount)
+	if not reserveEnabled() then return 0 end
+
+	local uid = tonumber(userId) or 0
+	local value = math.floor(tonumber(amount) or 0)
+	if uid == 0 or value <= 0 then return 0 end
+
+	local data
+	local player = self.registry.getPlayer(uid)
+	if player then
+		data = self.registry.getPlayerData(player)
+	end
+	if data == nil then
+		-- 玩家没了：退回到结算时抓到的那个 data（同一份内存对象）
+		local winner = self.winnerData
+		if winner and winner.userId == uid then
+			data = winner
+		end
+	end
+	if data == nil or type(data.releaseCoins) ~= "function" then
+		return 0
+	end
+
+	local total = data:releaseCoins(value)
+	print(string.format("[BidBlox][reserve] %s -%d -> %d", tostring(data.name or uid), value, total))
+	return value
+end
+
+--[[
+	记下"谁的多少钱被圈住了"。
+	只需要记一笔：一间房同一时刻最多只有一个中标者 + 一笔 pendingPayment。
+	这样所有清理路径都只要调一次 releaseReservation() 就不会残留。
+]]
+function RoomClass:reserveFor(userId, amount)
+	if not reserveEnabled() then return 0 end
+
+	local uid = tonumber(userId) or 0
+	local value = math.floor(tonumber(amount) or 0)
+	if uid == 0 or value <= 0 then return 0 end
+
+	-- 理论上不会有第二笔：先清掉旧的再记新的，绝不叠加
+	if (self.reservedAmount or 0) > 0 then
+		self:releaseReservation()
+	end
+
+	local player = self.registry.getPlayer(uid)
+	local data = player and self.registry.getPlayerData(player) or nil
+	if data == nil or type(data.reserveCoins) ~= "function" then
+		return 0
+	end
+
+	local total = data:reserveCoins(value)
+	self.reservedUserId = uid
+	self.reservedAmount = value
+	print(string.format("[BidBlox][reserve] %s +%d -> %d", tostring(data.name or uid), value, total))
+	return value
+end
+
+--[[
+	释放本房间当前那一笔预留（幂等：没有预留时直接返回 0）。
+
+	所有会让中标款"不再欠着"的路径都必须先过这里：
+	commitHaul（扣款前）、abandonHaul、removePlayer、resetToWaiting、
+	closeAndReplace、expire、destroy、abortBid。
+]]
+function RoomClass:releaseReservation()
+	local uid = self.reservedUserId or 0
+	local amount = self.reservedAmount or 0
+	self.reservedUserId = 0
+	self.reservedAmount = 0
+	if uid == 0 or amount <= 0 then return 0 end
+	return clearReservation(self, uid, amount)
+end
+
 --[[
 	提前落锤的最短竞价时长：NPC 全部放弃时，也要"真的拍了一会儿"或"价格被抬过一次"才允许收锤，
 	否则玩家出一次价就被秒判赢，体验像"根本没人抢"。
@@ -118,6 +216,10 @@ function AuctionRoom.new(tier, registry, idSuffix)
 	self.winnerUserId = 0
 	self.finalPrice = 0
 	self.pendingHaul = {}     -- uid -> item（等待玩家决定去留）
+
+	-- 预留余额（与 pendingPayment 配对）：谁的中标款被圈住了、圈了多少
+	self.reservedUserId = 0
+	self.reservedAmount = 0
 
 	self.ticking = false
 	self.runToken = 0
@@ -337,6 +439,12 @@ function RoomClass:removePlayer(player, silent)
 	self.haulSelection[player.UserId] = nil
 	self.entryFeePaid[player.UserId] = nil
 
+	-- 【释放预留】预留随人走：赢家离开时，上面可能是 autoCommit 成功（预留已由
+	-- commitHaul 清掉），也可能压根没进清点；不管哪种，都不许把他的预留挂在房间上。
+	if (self.reservedUserId or 0) == player.UserId then
+		self:releaseReservation()
+	end
+
 	if not silent then
 		print(string.format("BidBlox: [%s] left [%s]", player.Name, self.id))
 	end
@@ -360,6 +468,9 @@ function RoomClass:openBid(player)
 	local luck = data and data:getLuck() or 0
 
 	local now = os.clock()
+	-- 【释放预留】开新一轮前兜底清空（正常路径 resetToWaiting 已释放，
+	-- 这里只防"上一轮因异常提前 return 而漏清"）。
+	self:releaseReservation()
 	self.phase = AuctionRoom.Phases.Bidding
 	self.startedAt = now
 	self.endsAt = now + Config.Auction.BIDDING_DURATION
@@ -668,6 +779,12 @@ function RoomClass:resolveBid()
 		self.pendingPayment = price
 		self.paymentTaken = false
 
+		-- 单点校验【预留在这里加】：中标即把 price 从"可花费余额"里圈走。
+		-- 之后清点窗口内任何 spendCoins（卖/买升级/商城/交易/房费）都碰不到这笔钱，
+		-- 所以 commitHaul 的扣款不会再出现"余额被花掉 → 赢了拿不到货"。
+		-- 旧预留（理论上不会有）由 reserveFor 内部先释放，不叠加。
+		self:reserveFor(player.UserId, price)
+
 		self.phase = AuctionRoom.Phases.HaulSelection
 		self.winnerUserId = player.UserId
 		self.winnerData = data
@@ -717,6 +834,10 @@ function RoomClass:resolveBid()
 	}
 
 	self.phase = AuctionRoom.Phases.Done
+
+	-- 【释放预留】NPC 赢 / 无人出价：本轮没有中标玩家，正常不会有预留；
+	-- 这里兜一道，保证不会带着上一轮的残留进结算。
+	self:releaseReservation()
 
 	-- B2：败局补偿。房费在进房时（addPlayer → spendCoins "RoomEntryFee"）已按人扣过，
 	-- 所以这里对每个在房玩家都给保底经验；房费按 40% 退，但每笔付费只退一次
@@ -798,6 +919,8 @@ end
 --[[ 异常中断竞价：不结算、不扣款 ]]
 function RoomClass:abortBid(reason)
 	if self.phase ~= AuctionRoom.Phases.Bidding then return false end
+	-- 【释放预留】竞价中断：本房间不再欠任何中标款
+	self:releaseReservation()
 	self.phase = AuctionRoom.Phases.Waiting
 	self.highestBid = self.startingPrice
 	self.highestBidderUserId = 0
@@ -878,16 +1001,25 @@ function RoomClass:commitHaul(player, uids)
 
 	-- 先扣钱（钱货同一次写盘），再发货；扣款失败则整单放弃
 	if self.pendingPayment and self.pendingPayment > 0 then
-		local paid, payResult = data:spendCoins(self.pendingPayment, "WarehouseWin")
+		local price = self.pendingPayment
+		-- 顺序关键：【必须先释放预留，再扣款】。预留还挂着时 spendCoins 的
+		-- 可用余额是 coins - reserved，等于要 coins >= 2*price 才能过，会把自己卡死。
+		self:releaseReservation()
+		local paid, payResult = data:spendCoins(price, "WarehouseWin")
 		if not paid then
 			print(string.format("BidBlox: [%s] commit payment failed - %s", player.Name, tostring(payResult)))
+			-- 扣款失败：把预留放回去，交给 abandonHaul / 超时路径统一释放
+			self:reserveFor(player.UserId, price)
 			return false, "PaymentFailed"
 		end
-		print(string.format("BidBlox: [%s] paid %d on commit", player.Name, self.pendingPayment))
+		print(string.format("BidBlox: [%s] paid %d on commit", player.Name, price))
 		-- 全服唯一置位点：钱真的扣掉了才置 true，abandonHaul 靠它决定该不该退款
 		self.paymentTaken = true
 		self.pendingPayment = nil
 	end
+
+	-- 兜底：走到这里（无论有没有 pendingPayment）都不该再留着预留
+	self:releaseReservation()
 
 	-- 落地：保留的入栏，其余抛弃
 	local keptCount, keptValue, discardedCount = 0, 0, 0
@@ -1049,6 +1181,10 @@ end
 
 --[[ 赢家彻底没来清点：整仓作废，退款（不该让玩家白扣钱） ]]
 function RoomClass:abandonHaul(reason)
+	-- 【释放预留】不论从哪条路进来（NoSpace / PaymentFailed / WinnerOffline / 超时），
+	-- 这轮都作废了：预留必须先还回去，绝不能让 reservedCoins 留在玩家身上。
+	self:releaseReservation()
+
 	-- 只在「钱真的扣过」时才退款：NoSpace / PaymentFailed / WinnerOffline 这些路径
 	-- 从未扣款（扣款在 commitHaul），无条件退款等于白送一仓并可无限循环
 	if self.paymentTaken and self.finalPrice > 0 and self.winnerUserId ~= 0 then
@@ -1075,6 +1211,10 @@ end
 	这样"拍完的房间"就不会再被人进去重复拍卖。
 ]]
 function RoomClass:closeAndReplace()
+	-- 【释放预留】房间要销毁了：先把预留清干净再把人送走，
+	-- 否则玩家会带着一笔"看不见的冻结"回到大厅（之后什么都买不了）。
+	self:releaseReservation()
+
 	local occupants = self:getOccupantPlayers()
 	for _, player in ipairs(occupants) do
 		self:removePlayer(player, true)
@@ -1123,6 +1263,8 @@ function RoomClass:resetToWaiting()
 	self.pendingHaul = {}
 	self.winnerUserId = 0
 	self.finalPrice = 0
+	-- 【释放预留】原地重开：上一轮的任何预留都必须还清再开下一轮
+	self:releaseReservation()
 	self.pendingPayment = nil
 	self.winnerData = nil
 	self.reopenAt = os.clock() + Config.Rooms.REOPEN_DELAY
@@ -1152,6 +1294,10 @@ function RoomClass:expire()
 	if self.phase == AuctionRoom.Phases.HaulSelection then
 		self:autoCommitHaul("RoomExpired")
 	end
+
+	-- 【释放预留】房间超时：上面可能走了 autoCommit（成功则预留已清、失败则 abandonHaul
+	-- 已释放），这里再兜一道 —— 超时是"玩家没有操作"的路径，最容易漏。
+	self:releaseReservation()
 
 	self.phase = AuctionRoom.Phases.Expired
 	self:stopLoop()
@@ -1347,6 +1493,8 @@ end
 
 function RoomClass:destroy()
 	self:stopLoop()
+	-- 【释放预留】销毁前最后一件事：把预留还回去
+	self:releaseReservation()
 	self.phase = AuctionRoom.Phases.Expired
 	NpcBidder.releaseSquad(self.npcs)
 	self.occupants = {}

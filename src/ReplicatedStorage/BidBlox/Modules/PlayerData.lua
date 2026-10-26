@@ -89,6 +89,10 @@ function PlayerData.new(player, userId)
 	self.totalSpent = 0
 	self.totalEarned = Config.Economy.STARTING_COINS
 	self.isNewProfile = true
+	-- 中标预留（会话内瞬时状态）：不写存档、不进 toClientSnapshot。
+	-- spendCoins 的可用余额 = coins - reservedCoins，用来单点堵住
+	-- "中标后在清点窗口内把钱花掉 → commitHaul 扣款失败" 的洞。
+	self.reservedCoins = 0
 
 	-- 等级与幸运
 	self.level = 1
@@ -229,8 +233,13 @@ function PlayerDataClass:spendCoins(amount, reason)
 		warn(string.format("BidBlox: spendCoins rejected invalid amount [%s]", tostring(amount)))
 		return false, "InvalidAmount"
 	end
+	-- 可用余额 = 金币 - 预留；预留是别人（AuctionRoom）圈住的中标款，不能花
 	if self.coins < value then
 		return false, "NotEnoughCoins"
+	end
+	if self.coins - (self.reservedCoins or 0) < value then
+		-- 钱够但被中标款占住了：给上层一个可区分的理由，好提示「先结束拍卖」而不是「钱不够」
+		return false, "CoinsReserved"
 	end
 	self.coins -= value
 	self.totalSpent += value
@@ -239,6 +248,36 @@ function PlayerDataClass:spendCoins(amount, reason)
 
 	print(string.format("BidBlox: [%s] -%d coins (%s) -> %d", self.name, value, tostring(reason or "unspecified"), self.coins))
 	return true, value
+end
+
+--[[
+	预留 / 释放金币（会话内瞬时状态，都不 markDirty）。
+
+	预留语义：reservedCoins 表示"这部分钱已经被某个进行中的交易圈住"。
+	spendCoins 只认可用余额，所以预留期间任何花钱入口都会自动返回
+	NotEnoughCoins，不需要每个 Remote 各写一遍阶段判断。
+
+	返回值都是调整后的 reservedCoins 总值（便于调用方打日志）。
+]]
+function PlayerDataClass:reserveCoins(amount)
+	local value = sanitizeAmount(amount)
+	if value == nil then
+		warn(string.format("BidBlox: reserveCoins rejected invalid amount [%s]", tostring(amount)))
+		return self.reservedCoins or 0
+	end
+	self.reservedCoins = math.max(0, (self.reservedCoins or 0) + value)
+	return self.reservedCoins
+end
+
+--[[ 释放预留（买入/放弃/超时/离开都要走这里，保证不残留）]]
+function PlayerDataClass:releaseCoins(amount)
+	local value = sanitizeAmount(amount)
+	if value == nil then
+		warn(string.format("BidBlox: releaseCoins rejected invalid amount [%s]", tostring(amount)))
+		return self.reservedCoins or 0
+	end
+	self.reservedCoins = math.max(0, (self.reservedCoins or 0) - value)
+	return self.reservedCoins
 end
 
 function PlayerDataClass:canAfford(amount)

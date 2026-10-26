@@ -95,6 +95,39 @@ local function paintBorder(box, quality, cellSize)
 	return stroke
 end
 
+--[[ 按格复用 ------------------------------------------------------------------
+	键 = 物品左上角格子坐标 "gy_gx"（装箱校验保证 重叠=0，所以一格同一时刻只属于一件物品）。
+	值 = 该格的外观签名；签名不变就复用实例，签名一变就只重建这一格。 ]]
+local function cellKey(gx, gy)
+	return tostring(gy) .. "_" .. tostring(gx)
+end
+
+--[[ 这一格的外观签名。必须覆盖所有影响外观的输入（和 createItemBox 的依赖一一对应）：
+      uid        实例身份 / cells 映射键 / 回调身份
+      quality    边框素材或描边色、问号文字色
+      itemId     美术侧标识（沿用整表签名口径，避免换皮不重建）
+      capacity   占格语义来源（w×h == capacity）
+      integrity  破损版素材选择的上游输入
+      image      有图 → Icon，无图 → 问号
+      gw / gh    框的像素尺寸（Icon 边长取 min(gw, gh)）
+      revealed   揭示态
+      selected   选中徽章 / 底/图透明度
+     格子像素边长不在这里 —— 那是布局变化，走整片重建。 ]]
+local function cellSignature(item, revealed, selected)
+	return table.concat({
+		tostring(item.uid or ""),
+		tostring(item.quality or ""),
+		tostring(item.itemId or item.id or ""),
+		tostring(item.capacity or ""),
+		tostring(item.integrity or ""),
+		tostring(item.image or ""),
+		tostring(item.gw or 1),
+		tostring(item.gh or 1),
+		revealed and "1" or "0",
+		selected and "1" or "0",
+	}, "|")
+end
+
 function WarehouseGrid.mount(container, options)
 	local opts = options or {}
 	local self = setmetatable({}, WarehouseGrid)
@@ -109,6 +142,11 @@ function WarehouseGrid.mount(container, options)
 	self.cells = {}
 	self.selected = opts.selectedUids or {}
 	self.zIndex = opts.zIndex or 3
+	self.cellSig = {}      -- "gy_gx" -> 该格外观签名（判脏的唯一依据）
+	self.cellRec = {}      -- "gy_gx" -> { item, uid, box }（稳定身份，点击回调读 item）
+	self.slotFrames = {}   -- 空格底板（只随布局变化重建）
+	self.layoutSig = nil   -- 网格尺寸 / 格子边长 / zIndex
+	self.cellSize = nil    -- 当前布局的格子边长（setSelectedUids 等增量路径复用）
 
 	self.frame = Instance.new("Frame")
 	self.frame.Name = "WarehouseGrid"
@@ -128,6 +166,11 @@ function WarehouseGrid:destroy()
 	end
 	self.frame = nil
 	self.cells = {}
+	self.cellSig = {}
+	self.cellRec = {}
+	self.slotFrames = {}
+	self.layoutSig = nil
+	self.cellSize = nil
 end
 
 function WarehouseGrid:setData(gridW, gridH, items)
@@ -189,6 +232,11 @@ end
 
 function WarehouseGrid:setSelectedUids(map)
 	self.selected = map or {}
+	-- 走同一条脏格增量：selected 在 cellSig 里，只有选中态真变了的格子会重建，
+	-- 其余格子原样复用（不再整片重建）。
+	if self.frame ~= nil and self.cellSize ~= nil then
+		self:_syncCells(self.cellSize)
+	end
 	self:paintSelection()
 end
 
@@ -215,19 +263,19 @@ function WarehouseGrid:paintSelection()
 end
 
 --[[ Q9：真正的绘制放在 _buildCells，render 只负责打点与计时，
-     这样中间那些 early return 也不会让 profilebegin/profileend 失配 ]]
+     这样中间那些 early return 也不会让 profilebegin/profileend 失配。
+
+     布局 → 空白底板（只随网格尺寸/格子边长/层级变）
+     数据 → 物品框（按格签名增量，未变的格子实例原样留着）]]
 function WarehouseGrid:_buildCells()
 	local frame = self.frame
 	if frame == nil then
 		return
 	end
-	for _, child in ipairs(frame:GetChildren()) do
-		child:Destroy()
-	end
-	self.cells = {}
 
 	local gw, gh = self.gridW, self.gridH
 	if gw <= 0 or gh <= 0 then
+		self:_clearCells()
 		frame.Size = UDim2.fromOffset(10, 10)
 		return
 	end
@@ -236,8 +284,10 @@ function WarehouseGrid:_buildCells()
 	local availW = container.AbsoluteSize.X
 	local availH = container.AbsoluteSize.Y
 	if availW < 10 or availH < 10 then
-		-- 尺寸还没定下来：不要缓存签名，等容器有尺寸后再来一次
+		-- 尺寸还没定下来：不要缓存签名，等容器有尺寸后再来一次。
+		-- 这里必须清干净 —— 页面拿 getBox(uid) == nil 当"这次没建出来，下一帧补一次"的判据。
 		self.dataSignature = nil
+		self:_clearCells()
 		frame.Size = UDim2.fromScale(1, 1)
 		return
 	end
@@ -250,7 +300,44 @@ function WarehouseGrid:_buildCells()
 	frame.AnchorPoint = Vector2.new(0.5, 0.5)
 	frame.Position = UDim2.fromScale(0.5, 0.5)
 
-	-- 空格底
+	-- 布局签名：网格尺寸 / 格子边长 / 层级。任一项变了就是整片重建
+	-- （格子边长变了，所有框的像素尺寸与位置都得跟着变）。
+	local layoutSig = string.format("%d|%d|%.4f|%d", gw, gh, cell, self.zIndex)
+	if layoutSig ~= self.layoutSig then
+		self:_clearCells()
+		self.layoutSig = layoutSig
+		self:_buildSlots(cell)
+	end
+	self.cellSize = cell
+
+	-- 数据层：只重建签名变了的格子
+	self:_syncCells(cell)
+
+	self:paintSelection()
+end
+
+--[[ 销毁全部格子（空格底板 + 物品框）并清空签名表；layoutSig 一并作废 ]]
+function WarehouseGrid:_clearCells()
+	for _, slot in ipairs(self.slotFrames) do
+		slot:Destroy()
+	end
+	self.slotFrames = {}
+	for _, rec in pairs(self.cellRec) do
+		if rec.box ~= nil then
+			rec.box:Destroy()
+		end
+	end
+	self.cellRec = {}
+	self.cellSig = {}
+	self.cells = {}
+	self.layoutSig = nil
+	self.cellSize = nil
+end
+
+--[[ 空格底：只随布局变化重建 ]]
+function WarehouseGrid:_buildSlots(cell)
+	local frame = self.frame
+	local gw, gh = self.gridW, self.gridH
 	for row = 0, gh - 1 do
 		for col = 0, gw - 1 do
 			local slot = Instance.new("Frame")
@@ -268,21 +355,81 @@ function WarehouseGrid:_buildCells()
 			edge.Transparency = 0.45
 			edge.Parent = slot
 			slot.Parent = frame
+			self.slotFrames[#self.slotFrames + 1] = slot
 		end
 	end
+end
 
-	-- 物品占用框
+--[[ 脏格增量（setData / 揭示 / 选中 共用的唯一出口）：
+      签名没变 → 复用实例（点击回调、外部挂的锁定角标全保留），只把回调读的 item 换成最新一帧的；
+      签名变了 → 先销毁旧框（含旧 uid 的 cells 映射）再原地重建；
+      新数据里没有的位置 → 销毁并从 cellSig 删掉。 ]]
+function WarehouseGrid:_syncCells(cell)
+	local frame = self.frame
+	if frame == nil then
+		return
+	end
+	local gw, gh = self.gridW, self.gridH
+	if gw <= 0 or gh <= 0 then
+		return
+	end
+
+	local seen = {}
 	for _, item in ipairs(self.items) do
 		local gx = math.floor(tonumber(item.gx) or 0)
 		local gy = math.floor(tonumber(item.gy) or 0)
 		local w = math.floor(tonumber(item.gw) or 1)
 		local h = math.floor(tonumber(item.gh) or 1)
-		if w > 0 and h > 0 and gx + w <= gw and gy + h <= gh then
-			self:createItemBox(item, cell, gx, gy, w, h)
+		if item.uid ~= nil and w > 0 and h > 0 and gx + w <= gw and gy + h <= gh then
+			local key = cellKey(gx, gy)
+			if seen[key] then
+				-- 数据不应该重叠（装箱校验 重叠=0）；真重叠了也只保留先到的那件，
+				-- 否则同一格会在两件物品之间反复重建。
+				continue
+			end
+			seen[key] = true
+
+			local revealed = self:isItemRevealed(item)
+			local selected = self.selected[item.uid] == true
+			local sig = cellSignature(item, revealed, selected)
+			local rec = self.cellRec[key]
+			if rec ~= nil and rec.box ~= nil and rec.box.Parent == frame and self.cellSig[key] == sig then
+				-- 复用：只换数据，不碰实例
+				rec.item = item
+				self.cells[item.uid] = rec.box
+			else
+				-- 脏格：旧实例先销毁，旧 uid 的 cells 映射只在还指向它时才清
+				-- （位置互换时新映射可能已经先写进去了，别把新的清掉）
+				if rec ~= nil then
+					if rec.uid ~= nil and self.cells[rec.uid] == rec.box then
+						self.cells[rec.uid] = nil
+					end
+					if rec.box ~= nil then
+						rec.box:Destroy()
+					end
+				end
+				local newRec = { item = item, uid = item.uid, box = nil }
+				local box = self:createItemBox(item, cell, gx, gy, w, h, newRec)
+				newRec.box = box
+				self.cellRec[key] = newRec
+				self.cellSig[key] = sig
+			end
 		end
 	end
 
-	self:paintSelection()
+	-- 被移除的格子
+	for key, rec in pairs(self.cellRec) do
+		if not seen[key] then
+			if rec.uid ~= nil and self.cells[rec.uid] == rec.box then
+				self.cells[rec.uid] = nil
+			end
+			if rec.box ~= nil then
+				rec.box:Destroy()
+			end
+			self.cellRec[key] = nil
+			self.cellSig[key] = nil
+		end
+	end
 end
 
 --[[ Q9：WHG_render 打点 —— MicroProfiler 里能看到同名区间，
@@ -308,7 +455,9 @@ function WarehouseGrid:render()
 	end
 end
 
-function WarehouseGrid:createItemBox(item, cell, gx, gy, w, h)
+--[[ 建一个物品框。record 可选：传入时点击回调读 record.item（复用路径用），
+     不传则退化为"读建框时捕获的 item"，与旧行为一致。 ]]
+function WarehouseGrid:createItemBox(item, cell, gx, gy, w, h, record)
 	local frame = self.frame
 	local color = Quality.color(item.quality)
 	local isRevealed = self:isItemRevealed(item)
@@ -389,11 +538,17 @@ function WarehouseGrid:createItemBox(item, cell, gx, gy, w, h)
 
 	self.cells[item.uid] = box
 
+	-- 点击回调绑定的是「这一格的记录表」而不是建框那一帧的 item：
+	-- 复用格不重建实例，但每次 _syncCells 会把 rec.item 换成最新一帧的物品，
+	-- 所以回调拿到的永远是本格当前物品；而 uid 变了这一格必然重建（uid 在签名里），
+	-- 一个记录表只服务一个格子，闭包不会串到别的格子。
+	local rec = record or { item = item }
 	box.MouseButton1Click:Connect(function()
 		if self.onCellClick then
-			self.onCellClick(item, box)
+			self.onCellClick(rec.item, box)
 		end
 	end)
+	return box
 end
 
 return WarehouseGrid

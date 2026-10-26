@@ -1630,12 +1630,21 @@ function UIBuilder.buildAuctionPage(parent)
 	local top0 = top
 	local gap = 0.014
 	local summaryH = 0.085
-	local bidH = 0.23
-	local npcH = 0.225
+	-- #37：出价流水从左栏底部（原先是挤右栏角色）挪进左栏，Bid / Npc 两卡略降高度腾位置。
+	-- 高度预算（scale，逐项累加）：top0(0.128 横屏 / 0.141 竖屏) + summary 0.085 + gap
+	--   + bidH + gap + npcH + gap + feedH + gap + inputH(0.20) 必须 <= 0.910（LEAVE 按钮顶边）
+	-- 竖屏是紧的一侧：0.141+0.085+0.014 = 0.240 起，故 bidH+npcH+feedH+3*gap <= 0.470
+	--   0.185 + 0.169 + 0.071 + 0.042 = 0.467 -> 底边 0.907，留 0.003 余量
+	local feedH = Config.UI.BID_FEED_HEIGHT or 0.071
+	local bidH = 0.185
+	local npcH = 0.169
 	local inputH = 0.20
 	local leftW = 0.622
 	local rightW = 0.30
 	local rightX = 0.968
+	-- 整行宽 = 1 - 2 * margin。compact 下单栏卡片用它；
+	-- 直接写 scale 1.0 会从 margin 处往右多出 2 个 margin，越过右边缘。
+	local fullW = 1 - margin * 2
 
 	local summaryCard = UIBuilder.card({
 		name = "SummaryCard", parent = page,
@@ -1718,6 +1727,9 @@ function UIBuilder.buildAuctionPage(parent)
 
 
 	local npcTop = bidTop + bidH + gap
+	-- 左栏自下而上：Bid → Npc → Feed → Input，右栏角色卡吃满到 Input 上方
+	local feedTop = npcTop + npcH + gap
+	local rightH = bidH + gap + npcH + gap + feedH
 	local npcCard = UIBuilder.card({
 		name = "NpcCard", parent = page,
 		size = UDim2.new(leftW, 0, npcH, 0),
@@ -1779,7 +1791,7 @@ function UIBuilder.buildAuctionPage(parent)
 		table.insert(npcViewports, view)
 	end
 
-	local inputTop = npcTop + npcH + gap
+	local inputTop = feedTop + feedH + gap
 	local inputCard = UIBuilder.card({
 		name = "InputCard", parent = page,
 		size = UDim2.new(0.956, 0, inputH, 0),
@@ -1860,15 +1872,14 @@ function UIBuilder.buildAuctionPage(parent)
 	elements.leaveButton = leaveButton
 	elements.backToLotsButton = leaveButton
 	
-	-- #32 / Q11：出价流水面板（3 行 / 60px），占据右栏最下方、紧贴出价输入面板上方
+	-- #32 / Q11：#37 起搬进左栏（NpcCard 正下方、InputCard 正上方），
+	-- 不再从右栏角色的可用高度里扣，CharCard 得以吃满右栏
 	local feedRows = {}
 	local feedRowCount = math.max(1, Config.UI.BID_FEED_ROWS or 3)
-	local feedH = Config.UI.BID_FEED_HEIGHT or 0.071
 	local feedCard = UIBuilder.card({
 		name = "FeedCard", parent = page,
-		size = UDim2.new(rightW, 0, feedH, 0),
-		position = UDim2.new(rightX, 0, bidTop + (bidH + gap + npcH) - feedH, 0),
-		anchorPoint = Vector2.new(1, 0), zIndex = 3,
+		size = UDim2.new(leftW, 0, feedH, 0),
+		position = UDim2.new(margin, 0, feedTop, 0), zIndex = 3,
 	})
 	for index = 1, feedRowCount do
 		local row = UITheme.label({
@@ -1882,10 +1893,10 @@ function UIBuilder.buildAuctionPage(parent)
 		table.insert(feedRows, row)
 	end
 
-	-- 角色视口（拍卖中的立绘；内容由 AuctionPage 挂载）
+	-- 角色视口（拍卖中的立绘；内容由 AuctionPage 挂载）——右栏整条，不再被 Feed 挤压
 	local charCard = UIBuilder.card({
 		name = "CharCard", parent = page,
-		size = UDim2.new(rightW, 0, bidH + gap + npcH - feedH - gap, 0),
+		size = UDim2.new(rightW, 0, rightH, 0),
 		position = UDim2.new(rightX, 0, bidTop, 0),
 		anchorPoint = Vector2.new(1, 0),
 		accent = C.Outline, zIndex = 3,
@@ -1900,7 +1911,96 @@ function UIBuilder.buildAuctionPage(parent)
 	elements.charViewport = charViewport
 	elements.feedCard = feedCard
 	elements.feedRows = feedRows
-return page, elements
+
+	-- ===== 响应式：宽屏双栏 / 窄屏与竖屏 compact 单栏 =====
+	-- 窄屏阈值：< 1180px 或 竖屏（高 > 宽 * 0.75，即 aspect < 4:3）
+	local compact = false
+	local ringSide = -1
+
+	local function readViewportSize()
+		local camera = workspace.CurrentCamera
+		local size = camera and camera.ViewportSize
+		if size == nil or size.X <= 1 or size.Y <= 1 then
+			return UIBuilder.getLayout().viewport
+		end
+		return size
+	end
+
+	-- 环必须是正方形：非 compact 用 min(宽 * 0.34, 高 * 0.74)，compact 用 min(高 * 0.9, 200)
+	local function measureRingSide()
+		local area = bidCard.AbsoluteSize
+		if area.X <= 0 or area.Y <= 0 then return nil end
+		if compact then
+			return math.max(24, math.min(math.floor(area.Y * 0.9), 200))
+		end
+		return math.max(24, math.floor(math.min(area.X * 0.34, area.Y * 0.74)))
+	end
+
+	-- 刻度是按像素画的：尺寸变化 > 2px 才重设 + 重画，避免每帧抖动
+	local function updateRingSize(force)
+		local side = measureRingSide()
+		if side == nil then return end
+		if not force and math.abs(side - ringSide) <= 2 then return end
+		ringSide = side
+		ring.frame.Size = UDim2.fromOffset(side, side)
+		ring.relayout(side)
+	end
+
+	local function applyResponsive(force)
+		local view = readViewportSize()
+		local wantCompact = (view.X < 1180) or (view.Y > view.X * 0.75)
+		if not force and wantCompact == compact then
+			updateRingSize(false)
+			return
+		end
+		compact = wantCompact
+		local cardWidth = compact and fullW or leftW
+		bidCard.Size = UDim2.new(cardWidth, 0, bidH, 0)
+		npcCard.Size = UDim2.new(cardWidth, 0, npcH, 0)
+		feedCard.Size = UDim2.new(cardWidth, 0, feedH, 0)
+		charCard.Visible = not compact
+		-- compact 下 Feed 只留 1 行（其余行隐藏，留下的那行占满卡高）
+		local rowCount = compact and 1 or feedRowCount
+		for index, row in ipairs(feedRows) do
+			row.Visible = index <= rowCount
+			row.Size = UDim2.new(0.92, 0, 1 / rowCount, 0)
+			row.Position = UDim2.new(0.04, 0, (index - 1) / rowCount, 0)
+		end
+		updateRingSize(true)
+	end
+
+	-- 视口尺寸变化 / 相机被换（重生）都要重算；能换相机是因为缩窗口只改 ViewportSize
+	local cameraConn = nil
+	local function hookViewport()
+		if cameraConn then
+			cameraConn:Disconnect()
+			cameraConn = nil
+		end
+		local camera = workspace.CurrentCamera
+		if camera == nil then return end
+		cameraConn = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			applyResponsive(false)
+		end)
+		applyResponsive(false)
+	end
+
+	-- AbsoluteSize 只在真正变尺寸时触发（不是每帧），所以不会比原来的固定尺寸更贵
+	bidCard:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		updateRingSize(false)
+	end)
+	local cameraSwitchConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(hookViewport)
+	-- 页面销毁时收掉这两条全局监听，免得每进一次拍卖就多留两条
+	page.Destroying:Connect(function()
+		if cameraConn then
+			cameraConn:Disconnect()
+			cameraConn = nil
+		end
+		cameraSwitchConn:Disconnect()
+	end)
+	hookViewport()
+	applyResponsive(true)
+
+	return page, elements
 end
 
 -- ================= 微动效组件（阶段二） =================
@@ -1935,12 +2035,12 @@ function UIBuilder.pressFx(target, opts)
 	connect(target.InputEnded, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
-			tweenTo(restScale, upTime, Enum.EasingStyle.Back)
+			tweenTo(restScale, upTime, Enum.EasingStyle.Sine)
 		end
 	end)
 	-- 禁用态自动回弹（改 Active 之后不需要每个调用点手动复位）
 	connect(target:GetPropertyChangedSignal("Active"), function()
-		if not target.Active then tweenTo(restScale, upTime, Enum.EasingStyle.Back) end
+		if not target.Active then tweenTo(restScale, upTime, Enum.EasingStyle.Sine) end
 	end)
 	return {
 		scale = scale,
@@ -1952,44 +2052,83 @@ end
 
 -- 数字滚动：把一个 TextLabel 的数字从当前值缓动到目标值（金币、当前价、总价值都用它）
 -- opts: { duration=0.35, prefix="", suffix="", format=nil }
+-- 状态放模块内弱表：Attribute 会在 label 被复用 / 销毁时残留，而且旧的实现里
+-- 「早退」发生在 token 递增之前 —— 旧 Heartbeat 连接不会被断开，会把数字写回去（重入 bug）。
+local rollState = setmetatable({}, { __mode = "k" })
+
 function UIBuilder.rollNumber(label, targetValue, opts)
 	opts = opts or {}
 	if not label then return end
 	local duration = opts.duration or 0.35
 	local format = opts.format or function(value) return Util.commaFormat(math.floor(value + 0.5)) end
+	local prefix = opts.prefix or ""
+	local suffix = opts.suffix or ""
 	targetValue = tonumber(targetValue) or 0
 
-	local existing = label:GetAttribute("RollValue")
-	if existing == nil then existing = targetValue end
-	if math.abs(existing - targetValue) < 0.5 then
-		label.Text = (opts.prefix or "") .. format(targetValue) .. (opts.suffix or "")
-		label:SetAttribute("RollValue", targetValue)
+	local state = rollState[label]
+	if state == nil then
+		state = { token = 0, current = nil, conn = nil }
+		rollState[label] = state
+	end
+
+	-- 先作废旧动画，再判断早退（顺序反了就是原来的 bug）
+	state.token = state.token + 1
+	if state.conn then
+		state.conn:Disconnect()
+		state.conn = nil
+	end
+
+	local function paint(value)
+		label.Text = prefix .. format(value) .. suffix
+	end
+
+	-- 起点用「当前屏幕上的值」，不是上一次的目标值。
+	-- 注意：首次调用时 state.current 还是 nil，此时必须读 label 上已有的文字——
+	-- 否则会直接从目标值起步，表现为「数字瞬间跳变、没有滚动」。
+	local from = state.current
+	if from == nil then
+		local digits = string.gsub(label.Text or "", "[^%d]", "")
+		from = tonumber(digits)
+	end
+	if from == nil then from = targetValue end
+
+	if math.abs(from - targetValue) < 0.5 then
+		paint(targetValue)
+		state.current = targetValue
 		return
 	end
 
-	local token = (label:GetAttribute("RollToken") or 0) + 1
-	label:SetAttribute("RollToken", token)
-	label:SetAttribute("RollValue", targetValue)
-
-	local from = existing
+	local token = state.token
 	local startClock = os.clock()
-	local conn
-	conn = RunService.Heartbeat:Connect(function()
-		if label:GetAttribute("RollToken") ~= token or not label.Parent then
-			conn:Disconnect()
+	-- 用局部 myConn 而不是 state.conn：旧闭包绝不允许掐掉后来者的连接
+	local myConn
+	myConn = RunService.Heartbeat:Connect(function()
+		if state.token ~= token or not label.Parent then
+			myConn:Disconnect()
+			if state.conn == myConn then state.conn = nil end
 			return
 		end
 		local alpha = math.clamp((os.clock() - startClock) / duration, 0, 1)
 		local eased = 1 - (1 - alpha) * (1 - alpha)
 		local value = from + (targetValue - from) * eased
-		label.Text = (opts.prefix or "") .. format(value) .. (opts.suffix or "")
+		state.current = value
+		paint(value)
 		if alpha >= 1 then
-			label.Text = (opts.prefix or "") .. format(targetValue) .. (opts.suffix or "")
-			label:SetAttribute("RollValue", targetValue)
-			conn:Disconnect()
+			state.current = targetValue
+			paint(targetValue)
+			myConn:Disconnect()
+			if state.conn == myConn then state.conn = nil end
 		end
 	end)
-	return function() pcall(function() conn:Disconnect() end) end
+	state.conn = myConn
+	-- 兼容旧调用点：返回一个 stop 函数
+	return function()
+		state.token = state.token + 1
+		if state.conn then
+			state.conn:Disconnect()
+			state.conn = nil
+		end
+	end
 end
 
 -- 环形倒计时：24 段刻度环，比线性进度条更能"读秒"，也不需要贴图。
@@ -2023,7 +2162,9 @@ function UIBuilder.ringTimer(parent, props)
 			cornerRadius = UDim.new(1, 0),
 			zIndex = (props.zIndex or 4) + 1,
 		})
-		tick.AnchorPoint = Vector2.new(0.5, 1)
+		-- 这里只是建环时的暂定值：等 api.relayout() 拿到环的 AbsoluteSize 后，
+		-- 会按像素重算尺寸 / 位置 / 旋转（刻度是绝对像素画的，必须重算）
+		tick.AnchorPoint = Vector2.new(0.5, 0.5)
 		tick.Position = UDim2.new(0.5 + math.cos(angle) * 0.5, 0, 0.5 + math.sin(angle) * 0.5, 0)
 		tick.Rotation = math.deg(angle) + 90
 		tick.Parent = holder
@@ -2039,10 +2180,38 @@ function UIBuilder.ringTimer(parent, props)
 	})
 	centerLabel.Parent = holder
 
-	local api = { frame = holder, ticks = ticks, label = centerLabel, _lit = -1 }
+	local api = { frame = holder, ticks = ticks, label = centerLabel, _lit = -1, fraction = 0 }
+
+	-- 刻度是按绝对像素画的：环一旦变尺寸（正方形化 / compact 改尺寸），必须按新尺寸重算，
+	-- 否则小环上的刻度会粗到糊成一圈。外面只在尺寸变化 > 2px 时调用。
+	function api.relayout(sideOverride)
+		-- sideOverride 优先：调用方刚设完 frame.Size 时，AbsoluteSize 要到下一步布局才更新，
+		-- 直接读会拿到旧尺寸，刻度就按旧半径画了。
+		local side = tonumber(sideOverride)
+		if side == nil or side <= 1 then
+			local area = holder.AbsoluteSize
+			side = math.min(area.X, area.Y)
+			if side <= 1 then
+				-- 布局还没算出来时退回 Size 的 offset 值
+				side = math.min(holder.Size.X.Offset, holder.Size.Y.Offset)
+			end
+		end
+		if side <= 1 then return end
+		local tickThickness = math.max(2, math.floor(side * 0.033 + 0.5))
+		local tickLength = math.max(tickThickness + 2, math.floor(tickThickness * 2.2 + 0.5))
+		local radius = side * 0.5 - tickLength * 0.45
+		for index, tick in ipairs(ticks) do
+			local angle = (index - 1) / segments * math.pi * 2 - math.pi / 2
+			tick.Size = UDim2.fromOffset(tickThickness, tickLength)
+			tick.Position = UDim2.new(0.5, math.cos(angle) * radius, 0.5, math.sin(angle) * radius)
+			tick.Rotation = math.deg(angle) + 90
+		end
+	end
 
 	function api.setFraction(fraction)
 		fraction = math.clamp(tonumber(fraction) or 0, 0, 1)
+		-- 必须存下来：setFillColor 重绘时按 api.fraction 回放（原来从没写过，永远按 0 画）
+		api.fraction = fraction
 		local lit = math.ceil(fraction * segments)
 		if lit == api._lit then return end
 		api._lit = lit
@@ -2070,6 +2239,9 @@ function UIBuilder.ringTimer(parent, props)
 	end
 
 	api.setFraction(1)
+	-- 建好后立刻按当前尺寸算一次（父卡尺寸此时通常还没出来，调用方拿到 api 后
+	-- 必须在 AbsoluteSize 变化时再调 api.relayout()）
+	api.relayout()
 	return api
 end
 

@@ -135,18 +135,6 @@ local function notifyRateLimited(player)
 	end)
 end
 
---[[ 拍卖/清点进行中禁止商店与背包操作的统一文案（Loc 键缺失时用英文兜底） ]]
-local function auctionBlockedText()
-	local text = "Finish the auction first."
-	local okText, locText = pcall(function()
-		return Loc.get("SHOP_ACTION_BLOCKED")
-	end)
-	if okText and type(locText) == "string" and locText ~= "" then
-		text = locText
-	end
-	return text
-end
-
 -- ===== 7. 玩家生命周期 =====
 
 --[[ 数据就绪后的收尾：Kick 到主菜单 + 推房间列表 + 建排行榜 ]]
@@ -463,18 +451,9 @@ Net.onServerEvent("SellItem", function(player, payload)
 		return
 	end
 
-	-- 拍卖/清点进行中不许卖东西：否则会出现"边拍边卖"的错乱状态
-	local sellRoom = RoomManager.getPlayerRoom(player)
-	local sellData = GameManager.getPlayerData(player)
-	local sellView = sellData and sellData.view
-	if (sellRoom and (sellRoom.phase == "Bidding" or sellRoom.phase == "HaulSelection"))
-		or sellView == "Auction" or sellView == "HaulSelection" then
-		Net.fireClient(player, "GameEvent", "InventoryActionFailed", {
-			action = "SellItem", reason = "AuctionInProgress", text = auctionBlockedText(),
-		})
-		return
-	end
-
+	-- 不再按拍卖阶段拦截（旧的白名单门已删除）：中标款在 AuctionRoom.resolveBid 里
+	-- 已通过 PlayerData.reservedCoins 预留，spendCoins 只认可用余额，
+	-- 清点窗口内卖东西/买东西都会被 PlayerData 单点拒绝（NotEnoughCoins）。
 	local uid = type(payload) == "table" and payload.uid or nil
 	if uid ~= nil and type(uid) ~= "string" then
 		AntiCheatLogger.logSuspicious(player, AntiCheatLogger.Reasons.MalformedPayload, {
@@ -506,18 +485,7 @@ Net.onServerEvent("SellItems", function(player, payload)
 		return
 	end
 
-	-- 拍卖/清点进行中不许卖东西：否则会出现"边拍边卖"的错乱状态
-	local sellRoom = RoomManager.getPlayerRoom(player)
-	local sellData = GameManager.getPlayerData(player)
-	local sellView = sellData and sellData.view
-	if (sellRoom and (sellRoom.phase == "Bidding" or sellRoom.phase == "HaulSelection"))
-		or sellView == "Auction" or sellView == "HaulSelection" then
-		Net.fireClient(player, "GameEvent", "InventoryActionFailed", {
-			action = "SellItems", reason = "AuctionInProgress", text = auctionBlockedText(),
-		})
-		return
-	end
-
+	-- 同 SellItem：阶段白名单门已删除，改由 PlayerData.reservedCoins 单点校验。
 	local okUids, uidsOrReason = InputValidator.validateUidList(
 		type(payload) == "table" and payload.uids or nil, player,
 		Config.Inventory.SELL_BATCH_MAX or 50, "SellItems")
@@ -655,17 +623,9 @@ Net.onServerEvent("BuyUpgrade", function(player, payload)
 		return
 	end
 
-	-- 竞价 / 清点窗口内都不许买升级：
-	-- 1) Bidding 期间买会改容量，破坏"占格 vs 容量"的结算假设；
-	-- 2) HaulSelection 期间买会把钱花掉，等 commitHaul 扣款时余额不足 → 赢了却拿不到货（escrow 洞）。
-	local buyRoom = RoomManager.getPlayerRoom(player)
-	if buyRoom and (buyRoom.phase == "Bidding" or buyRoom.phase == "HaulSelection") then
-		Net.fireClient(player, "GameEvent", "InventoryActionFailed", {
-			action = "BuyUpgrade", reason = "AuctionInProgress", text = auctionBlockedText(),
-		})
-		return
-	end
-
+	-- 这里原来有一条 Bidding/HaulSelection 的拒绝门（escrow 洞的补丁），已删除：
+	-- 清点窗口内的钱被 AuctionRoom 预留住了，扣款走 PlayerData.spendCoins 的
+	-- 可用余额判定，会自然失败 —— 不再需要按 Remote 逐个打补丁。
 	local upgradeId = type(payload) == "table" and payload.upgradeId or nil
 	if upgradeId ~= "inventory" then
 		AntiCheatLogger.logSuspicious(player, AntiCheatLogger.Reasons.UndefinedAction, {
@@ -693,7 +653,6 @@ Net.onServerEvent("BuyUpgrade", function(player, payload)
 			Config.Inventory.UPGRADE_BASE_COST
 			* (Config.Inventory.UPGRADE_COST_MULTIPLIER ^ level)
 		)
-		if data.coins < cost then lastReason = "NotEnoughCoins" break end
 		local paid, payResult = data:spendCoins(cost, "InventoryUpgrade")
 		if not paid then lastReason = tostring(payResult) break end
 		local upgraded, result = data.inventory:upgradeSlots(Config.Inventory.UPGRADE_SLOTS)
@@ -711,7 +670,9 @@ Net.onServerEvent("BuyUpgrade", function(player, payload)
 		Net.fireClient(player, "GameEvent", "InventoryActionFailed", {
 			action = "BuyUpgrade",
 			reason = tostring(lastReason),
-			text = lastReason == "NotEnoughCoins" and Loc.get("SHOP_NEED_COINS") or Loc.get("SHOP_UPGRADE_MAX"),
+			text = (lastReason == "NotEnoughCoins" and Loc.get("SHOP_NEED_COINS"))
+				or (lastReason == "CoinsReserved" and Loc.get("SHOP_COINS_RESERVED"))
+				or Loc.get("SHOP_UPGRADE_MAX"),
 		})
 		return
 	end
