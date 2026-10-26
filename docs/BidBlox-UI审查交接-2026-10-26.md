@@ -290,3 +290,54 @@ profile saved (HaulCommitted) coins=999520 items=40
 3. `WHG_render` 的**单格增量耗时没有单独打点**（只有全量 7.1ms 的数字）。
 4. CTA 文案变长（`PLACE BID  9,000,000`）在 0.44 宽按钮里靠 `TextScaled`，未逐档目视。
 5. 交接文档 §6 Q15（"禁买 vs 预留余额"）已由本版回答：选预留余额。
+
+---
+
+## 9. v4 修訂：ChatGPT 審查報告的 5 條缺陷（2026-10-27）
+
+ChatGPT 那份報告（`D:\AI\debug_logs\BidBlox-程式碼審查報告-2026-10-26.md`）5 條全部覆核成立，但 **2 條機制描述不準、1 條數字需修正**。以下是實際落地方式。
+
+### 9.1 【#1】存檔併發：加寫入代次，不再用「舊 payload 成功」清 dirty
+
+**它說的**：`markClean` 無條件執行、`AlreadySaving` 仍回報成功。
+**實情**：`markClean` 在 `if ok then` 內（`GameManager.lua:145`），`AlreadySaving` 也返回 `false` 並保持 dirty。**真 bug 是沒有代次**：A 的 payload 在 T0 生成，B 在 T1 改資料，A 在 T2 成功 → `markClean()` 把 B 的 dirty 抹掉，B 的改動再也沒人寫。
+
+**改法**：
+- `PlayerData` 新增 `revision`，`markDirty` 時 +1（`PlayerData.lua:158`）。
+- `saveProfile` 記 `savedRevision`，成功後 `if data.revision == savedRevision then markClean() else` 保持 dirty + 直接 `scheduleSave("...-Stale")` 補寫（`GameManager.lua:143`）。
+
+### 9.2 【#2】會話鎖：load 時用一次 UpdateAsync 原子取租約
+
+**改法**（`Persistence.lua:118`）：把「GetAsync + advisory 檢查」換成單次 `UpdateAsync` —— 在閉包裡判斷 `sessionLockUntil`，被別人佔著就 `return nil`（不寫），否則寫入自己的 `sessionId` + 新的 `sessionLockUntil`。全新帳號先寫一條 `__leaseOnly = true` 的純租約記錄，第一次真存檔會整條覆蓋。
+
+### 9.3 【#3】發貨結果：`pcall` 只代表沒拋異常
+
+**改法**（`AuctionRoom.lua:1044`）：`if ok and granted == true then` 才計入 `keptCount/keptValue`；否則 `warn` 記錄。這條順帶修掉它沒提到的連帶影響：`keptValue → stats.biggestWin / profit` 原本會一起虛增。
+
+### 9.4 【#4】金幣上限：裝不下就拒絕，不部分支付
+
+**改法**：`MarketplaceService.sellToSystem` 先算 `headroom = MAX_COINS - coins`，`payout > headroom` 直接 `return false, "WalletFull"`（物品保留）。`InventoryService.sellItems` 回傳 `skipped`，`Bootstrap` 對 `skipped > 0` 補一條 `TOAST_WALLET_FULL` 提示。
+
+### 9.5 【#5】升級曲線：倍率 1.6 → 1.45，並顯式封頂 20 級
+
+**它給的數字要修正**：不是「145 格後買不起」，而是**累計花費在 140 格就超過 1e9**（升到 level 24 累計 1,320,452,698），所以真牆在 140 格。
+
+**改法**：`UPGRADE_COST_MULTIPLIER = 1.45` + 新增 `MAX_UPGRADE_LEVEL = 20`（= 120 格）；`Bootstrap` 在扣錢前就 `break`（不再先扣後退）；`ShopPage` 到頂顯示 `MAX` 並置灰。`MAX_SLOTS = 100000` 只作為存檔讀檔的絕對硬頂。
+
+### 9.6 驗證
+
+- `py -3 tools/lua_syntax_check.py` → **52/52 clean**；Studio 內 `require ok=49 fail=0`。
+- 真機（`Lost_Gold`，level 15 / 95 格 / 10,000,000 幣）：
+  - 升級 1 級：`-2633419 coins (InventoryUpgrade)` → `7366581`，`inventory upgraded -> 100 slots (level 16)`，UI `Level 16 - 100 space`、下一級 `UPGRADE 3,818,458`（= 10000×1.45^16）。
+  - 存檔：`profile saved (Upgrade) coins=7366581 items=21` —— **單次寫盤、無 `stale payload` 刷屏**。
+  - 控制台無新 warn（`grantItem` / `MaxLevel` / `WalletFull` 三條路徑本次未觸發）。
+- **仍未實機驗證**：
+  1. `MAX` 分支的實機截圖 —— 需要把等級頂到 20（測試號錢不夠），`execute_luau` 改 Config 只改到隔離的 require 樹，改不進客戶端。
+  2. `WalletFull` 拒絕路徑 —— 需要金幣接近 1e9。
+  3. `grantItem` 回傳 false —— 需要注入容量滿/重複 uid。
+  4. 雙伺服器同時登入的原子租約競爭 —— 需要兩個 server 實例。
+  這 4 條都只做了程式碼層覆核。
+
+### 9.7 我對分級的異議（保留意見）
+
+它把 3 條標成【阻斷】。我認為這 5 條都是**條件觸發**（併發寫重疊 / 清點滿欄 / 金幣到頂 / 雙開 / 極後期），不是玩家必經路徑上必現的資產丟失，所以按「一個批次修完、不中斷內容線」處理，而不是停線搶修。

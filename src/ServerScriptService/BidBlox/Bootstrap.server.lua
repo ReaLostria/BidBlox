@@ -506,6 +506,11 @@ Net.onServerEvent("SellItems", function(player, payload)
 		return
 	end
 
+	-- #4：钱包到顶导致部分没卖掉的，单独提示一句
+	if (result.skipped or 0) > 0 then
+		Net.fireClient(player, "GameEvent", "Toast", { text = Loc.get("TOAST_WALLET_FULL") })
+	end
+
 	Net.fireClient(player, "GameEvent", "ItemsSold", {
 		count = result.count,
 		coins = result.coins,
@@ -647,8 +652,11 @@ Net.onServerEvent("BuyUpgrade", function(player, payload)
 	local newMax = data.inventory.maxSlots
 	local lastReason = nil
 
+	local maxLevel = Config.Inventory.MAX_UPGRADE_LEVEL or math.huge
 	for _ = 1, count do
 		local level = data.inventory.upgradeLevel or 0
+		-- #5：到顶就不再扣钱（否则会先扣后退，白白抖动一次金币）
+		if level >= maxLevel then lastReason = "MaxLevel" break end
 		local cost = math.floor(
 			Config.Inventory.UPGRADE_BASE_COST
 			* (Config.Inventory.UPGRADE_COST_MULTIPLIER ^ level)
@@ -672,6 +680,7 @@ Net.onServerEvent("BuyUpgrade", function(player, payload)
 			reason = tostring(lastReason),
 			text = (lastReason == "NotEnoughCoins" and Loc.get("SHOP_NEED_COINS"))
 				or (lastReason == "CoinsReserved" and Loc.get("SHOP_COINS_RESERVED"))
+				or (lastReason == "WalletFull" and Loc.get("TOAST_WALLET_FULL"))
 				or Loc.get("SHOP_UPGRADE_MAX"),
 		})
 		return

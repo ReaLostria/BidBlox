@@ -46,6 +46,13 @@ function Marketplace.sellToSystem(playerData, uid)
 	local payout = math.floor(stack.finalPrice * Config.Inventory.SELL_REFUND_RATIO)
 	payout = math.max(1, payout)
 
+	-- #4：addCoins 到顶会截断（返回实际入账），但物品已经被移除 → 静默少给钱。
+	-- 装不下就整笔拒绝并保留物品，玩家至少不会"东西没了钱也没加"。
+	local headroom = (Config.Economy.MAX_COINS or math.huge) - (playerData.coins or 0)
+	if payout > headroom then
+		return false, "WalletFull"
+	end
+
 	-- 先移除物品，再加钱：避免加钱成功但移除失败导致刷钱
 	local removed, stackOrReason = playerData.inventory:remove(uid, true)
 	if not removed then

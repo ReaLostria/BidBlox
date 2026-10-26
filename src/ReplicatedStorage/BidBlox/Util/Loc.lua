@@ -345,6 +345,7 @@ Loc.Locales = {
 		-- ===== 补充提示 =====
 		TOAST_HAUL_FAILED   = "Could not store that selection",
 	TOAST_TOO_FAST = "Too fast - slow down.",
+	TOAST_WALLET_FULL = "Wallet is full - cannot take more coins",
 	TOAST_SAVE_FAILED = "Could not save progress - please rejoin.",
 	SHOP_ACTION_BLOCKED = "Finish the auction first.",
 		TOAST_HAUL_KEPT     = "Picked up {1} items",

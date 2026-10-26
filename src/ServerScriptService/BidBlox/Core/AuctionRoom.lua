@@ -1041,9 +1041,14 @@ function RoomClass:commitHaul(player, uids)
 				source = "Warehouse",
 				})
 			end)
-			if ok then
+			-- #3：pcall 成功只代表没抛异常，grantItem 自己还会返回 false（例如容量满 / 重复 uid）。
+			-- 只有真正入栏才计数，否则 keptValue / biggestWin / profit 会一起虚增。
+			if ok and granted == true then
 				keptCount += 1
 				keptValue += item.finalPrice
+			else
+				warn(string.format("BidBlox: [%s] grantItem failed for %s (%s) - counted as lost",
+					(player and player.Name) or "?", tostring(item.id), tostring(granted)))
 			end
 		end
 	end

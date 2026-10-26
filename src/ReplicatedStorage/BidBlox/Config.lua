@@ -222,8 +222,11 @@ Config.Inventory = {
 	SELL_BATCH_MAX = 50,      -- 每次升级增加的格子数
 	-- 升级价格：base * multiplier^level（指数递增）
 	UPGRADE_BASE_COST = 10000,
-	UPGRADE_COST_MULTIPLIER = 1.6,
-	MAX_SLOTS = 100000,
+	-- #5：1.6^n 在第 25 级 = 1.27e9 > MAX_COINS，且累计花费在 140 格就超过 1e9，
+	-- 玩家会遇到"永远买不起的下一级"。倍率降到 1.45，并用 MAX_UPGRADE_LEVEL 显式封顶。
+	UPGRADE_COST_MULTIPLIER = 1.45,
+	MAX_UPGRADE_LEVEL = 20,   -- 20 级 * 5 格 + 基础 20 = 120 格上限（UI 显示 MAX）
+	MAX_SLOTS = 100000,       -- 存档读档的绝对硬顶，实际由 MAX_UPGRADE_LEVEL 约束
 	SELL_REFUND_RATIO = 0.85,
 }
 

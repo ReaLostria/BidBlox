@@ -151,12 +151,16 @@ function PlayerData.new(player, userId)
 	-- 持久化标记
 	self.dirty = false
 	self.lastSavedAt = 0
+	-- #1 写入代次：每次 markDirty +1。存档完成时只有"代次没变"才允许 markClean，
+	-- 否则会抹掉写盘期间产生的新改动（旧 payload 落盘 + 清 dirty = 静默丢档）。
+	self.revision = 0
 
 	return self
 end
 
 function PlayerDataClass:markDirty()
 	self.dirty = true
+	self.revision = (self.revision or 0) + 1
 	return true
 end
 

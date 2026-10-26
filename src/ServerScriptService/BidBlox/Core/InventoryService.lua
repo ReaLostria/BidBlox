@@ -155,7 +155,8 @@ function InventoryService.sellItems(player, uids)
 
 	-- 整批只同步一次界面 / 只在最后请求一次写盘
 	afterChange(player, data, "SellItems")
-	return true, { count = count, coins = totalCoins }
+	-- #4：钱包到顶时后面的会卖不出去，把「没卖掉几件」回给调用方提示，别让玩家以为全卖了
+	return true, { count = count, coins = totalCoins, skipped = #clean - count }
 end
 
 -- ===== 预留：市场挂单 =====

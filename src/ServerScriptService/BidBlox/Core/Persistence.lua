@@ -116,22 +116,41 @@ function Persistence.load(player)
 	local delay = Config.Persistence.LOAD_RETRY_DELAY
 
 	for attempt = 1, attempts do
+		-- #2：原子取得会话租约 —— 读档与写锁必须在同一次 UpdateAsync 内完成。
+		-- 旧写法是 GetAsync + advisory 检查：两个服务器可能同时通过检查，
+		-- 于是同账号双开，后写的那个被拒写，玩家却已经在第二个会话里玩了（看起来像回档）。
+		local leaseId = newSessionId()
+		local lockedByOther = false
 		local ok, result = pcall(function()
-			return Persistence.store:GetAsync(sessionKey(userId))
+			return Persistence.store:UpdateAsync(sessionKey(userId), function(old)
+				local existing = migrate(old)
+				local lockUntil, lockId = 0, ""
+				if type(existing) == "table" then
+					lockUntil = tonumber(existing.sessionLockUntil) or 0
+					lockId = tostring(existing.sessionId or "")
+				end
+				if lockUntil > os.time() and lockId ~= "" then
+					lockedByOther = true
+					return nil   -- 不写：把锁留给真正在玩的那个会话
+				end
+				local base = existing
+				-- 全新账号：先写一条纯租约记录占住锁，第一次真存档会整条覆盖它
+				if type(base) ~= "table" then base = { __leaseOnly = true } end
+				base.sessionId = leaseId
+				base.sessionLockUntil = os.time() + (Config.Persistence.SESSION_LOCK_TIMEOUT or 120)
+				return base
+			end)
 		end)
 
 		if ok then
-			local data = migrate(result)
-
-			-- A2：advisory 锁检查。权威判定仍在 save 的 UpdateAsync 里，
-			-- 这里只是让"双开"的第二个会话尽早失败，不必先读档再被拒写。
-			local lockUntil = 0
-			if type(data) == "table" then
-				lockUntil = tonumber(data.sessionLockUntil) or 0
-			end
-			if lockUntil > os.time() then
+			if lockedByOther then
+				Persistence.stats.lockBlocked = (Persistence.stats.lockBlocked or 0) + 1
 				return nil, "SessionLocked"
 			end
+
+			local data = migrate(result)
+			-- 只有租约字段的记录 = 这个账号还没有真存档
+			if type(data) == "table" and data.__leaseOnly then data = nil end
 
 			Persistence.stats.loads += 1
 			Persistence.sessions[userId] = {
@@ -141,8 +160,8 @@ function Persistence.load(player)
 				saving = false,
 				failures = 0,
 				loadedAt = os.clock(),
-				-- A2：全新随机 ID，绝不继承存档里的 sessionId
-				sessionId = newSessionId(),
+				-- #2：与刚写进 DataStore 的租约一致；全新随机 ID，绝不继承存档里的 sessionId
+				sessionId = leaseId,
 			}
 			if data == nil then
 				print(string.format("BidBlox: [%s] no save found - new profile", player.Name))

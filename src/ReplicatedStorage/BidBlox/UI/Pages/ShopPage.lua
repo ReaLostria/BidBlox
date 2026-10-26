@@ -324,6 +324,18 @@ local function render(elements)
 	end
 
 	local level = inv.upgradeLevel or 0
+	-- #5：到顶显示 MAX 并置灰，不给"永远买不起但按钮还亮"的状态
+	local maxLevel = Config.Inventory.MAX_UPGRADE_LEVEL or math.huge
+	if level >= maxLevel then
+		elements.upgradeLevel.Text = Loc.get("SHOP_UPGRADE_LEVEL", { tostring(level), tostring(inv.maxSlots or 0) })
+		button.Text = Loc.get("SHOP_UPGRADE_MAX")
+		button.Active = false
+		button.AutoButtonColor = false
+		button.BackgroundColor3 = C.SurfaceHi
+		button.TextColor3 = C.TextDim
+		return
+	end
+
 	local cost = upgradeCost(level)
 	local coins = player.coins or 0
 	local affordable = coins >= cost

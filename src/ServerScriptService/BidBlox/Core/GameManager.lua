@@ -140,10 +140,19 @@ function GameManager.saveProfile(player, reason)
 		return false, "NoSession"
 	end
 
+	-- #1：记下「这次 payload 对应的代次」，写盘期间若又有改动，代次会前进
+	local savedRevision = data.revision or 0
 	local payload = data:toSaveData()
 	local ok, err = Persistence.save(player, payload, true)
 	if ok then
-		data:markClean()
+		if (data.revision or 0) == savedRevision then
+			data:markClean()
+		else
+			-- 落盘的是旧 payload：保持 dirty 并立刻排一次补写，不能 markClean
+			data.dirty = true
+			if GameManager.scheduleSave then GameManager.scheduleSave(player, (reason or "Save") .. "-Stale") end
+			print(string.format("BidBlox: [%s] stale payload (%s) - requeued", player.Name, tostring(reason or "manual")))
+		end
 		print(string.format("BidBlox: [%s] profile saved (%s) coins=%d items=%d",
 			player.Name, tostring(reason or "manual"), data.coins, data.inventory:getCount()))
 	elseif err == "Throttled" or err == "Unavailable" or err == "AlreadySaving" or err == "NeverLoaded" then
