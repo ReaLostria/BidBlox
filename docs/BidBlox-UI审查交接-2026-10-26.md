@@ -216,3 +216,77 @@ Bid 记录字段是 `bidderUserId`，而我上一版写成 `bid.userId` → `did
 - 交易系统（`MarketplaceService.ENABLED = false`，不可达）
 - 角色购买/装备 —— 只做了入口，价格待定
 - 8 个 NPC 模型的美术细节 —— 已单列待办（granny 围巾、dealer 格子衫、butler 燕尾、ghost 头框）
+
+---
+
+## 8. v3 修订（2026-10-26 深夜，按 Kimi 审查的 5 条缺陷 + 单点校验重构）
+
+上一版交出去的竞价页有 5 个缺陷，Kimi 报告全部命中并复核为真。本版逐条修掉，并把「清点窗口禁买升级」换成了更通用的预留余额。
+
+### 8.1 出价金额单一真源（最严重）
+
+**问题**：CTA 显示 `highest + step`，点击却提交输入框原文（可能空/旧值）；`MIN` 档提交 `base + BID_INCREMENT`（10），低于服务端 `max(10, ceil(highest*0.02))` → 必被 `IncrementTooLow` 拒。
+
+**改法**（`AuctionPage.lua`）：
+- 新增 `getNextValidBid(room)` 作为唯一口径，与服务端 `placePlayerBid` 一致：`highest<=0` → `max(1, floor(startingPrice))`；否则 `floor(highest + max(BID_INCREMENT, ceil(highest*0.02)))`。
+- 模块级 `pendingAmount` / `inputDirty`：CTA 文案、`Next valid bid`、`MIN` 档、快捷档、提交全部用 `pendingAmount`。
+- 快捷档低于最小加价时**按钮文案改成实际加价**（`+100` → `+162`）。
+- 输入框降级为「可选覆盖」：只留数字、限长 12；`>= next` 才采纳，否则回落 next。
+- `submit` 内加客户端保险：低于 next 就地抬价再发。
+
+### 8.2 环形倒计时被拉成椭圆
+
+`UDim2.new(0.34, 0, 0.74, 0)` 在 0.622×0.23 的卡里是 309×153px。改为监听 `BidCard.AbsoluteSize` → `UDim2.fromOffset(side, side)`，`side = floor(min(w*0.34, h*0.74))`，变化 >2px 才重排并在 `>2px` 时调 `ringTimer.relayout(side)`。**没有用 `UIAspectRatioConstraint`**（每帧触发布局）。实测 136×136。
+
+### 8.3 数字滚动重入 / 起点
+
+`rollNumber` 早退发生在 token 递增之前 → 旧 Heartbeat 继续写、数字回跳；且 `from` 取的是上一次**目标值**。改为：
+- 状态存弱表 `setmetatable({}, {__mode="k"})`（`{token, current, conn}`），不再用 Attribute；
+- 入口先 `token+1` + 断开旧连接，再判早退；
+- `from = state.current`，首次调用回落读 `label.Text` 里的数字；
+- 闭包持局部 `myConn`，旧动画无法掐掉新连接。
+
+实测连续 4 次快速调用：`1,111 → 1,386 → 1,843 → 3,526 → settle 4,444`，无回跳。
+
+### 8.4 `setFraction` 不保存进度
+
+`api.fraction` 从没被写过 → `setFillColor` 按 0 重绘。已在 `setFraction` 存值、`setFillColor` 取用。另把秒数 `math.floor` 改 `math.ceil`（最后 0.4 秒不再显示 0 却亮一段），`<=0` 时环刷 0 段。
+
+### 8.5 预留余额（替代「清点期禁买升级」）
+
+**原方案的问题**：按 Remote 逐个加白名单门，堵不全，且误伤正常操作。
+
+**新方案**：
+- `PlayerData.reservedCoins`（会话内瞬时，不进存档/快照）；`spendCoins` 判 `coins - reserved >= amount`。
+- 钱够但被占住时返回 `false, "CoinsReserved"`，`BuyUpgrade` 映射到 `SHOP_COINS_RESERVED = "Funds reserved for your winning bid"`。
+- `AuctionRoom`：`resolveBid` 中标 → `reserveFor`；`commitHaul` **先 release 再 spend**；`abandonHaul` / `removePlayer` / `resetToWaiting` / `closeAndReplace` / `expire` / `abortBid` / `destroy` / `openBid` 共 12 个清理点释放；`Config.Economy.RESERVE_COINS_ENABLED=false` 可一键回退旧语义。
+- 删掉 `Bootstrap` 里 `SellItem` / `SellItems` / `BuyUpgrade` 三处 phase 门（净 −47 行）。
+
+**实测日志**（一局真实赢拍）：
+```
+[BidBlox][reserve] Lost_Gold +9000000 -> 9000000
+[Lost_Gold] WON warehouse [garage3_1] for 9000000 (16 items, 43 total space)   -- 金币仍未扣
+[BidBlox][reserve] Lost_Gold -9000000 -> 0
+[Lost_Gold] -9000000 coins (WarehouseWin) -> 999520
+[Lost_Gold] paid 9000000 on commit
+profile saved (HaulCommitted) coins=999520 items=40
+```
+另验证败局补偿：`+320 coins (LossFeeRefund)`、`loss compensation +0 xp +320 coins`（没出价所以 0 XP，符合防刷门）。
+
+### 8.6 WarehouseGrid 脏格增量
+
+`setData` / `setSelectedUids` 改为按格签名差分：布局变了才整片重建（96 个底板 + 物品框），否则只重建签名变化的格子，未变格子复用实例并刷新 `rec.item`。全量重建成本不变（12×8 / 40 件约 7.1ms），收益在**局部更新**（揭示 1 格、换 1 件）从 O(全部) 降到 O(1)。
+
+### 8.7 手感与布局
+
+- 按压回弹 `Back` → `Sine`（`UITheme.button` 与 `UIBuilder.pressFx` 共 2 处），贴边不再裁 1–2px。
+- Feed 从右栏移到**左栏 NpcCard 下方**（当前价 → 谁在加价 → 我出多少 是一条竖线）；`CharCard` 吃满右栏。为腾地方 `bidH 0.23→0.185`、`npcH 0.225→0.169`（原布局底边正好压在 LEAVE 上、零余量）。
+- 窄屏 compact：`viewport.X < 1180 or Y > X*0.75` 时隐藏角色卡、三卡撑满、Feed 只 1 行、环上限 200px。
+
+### 8.8 本版仍未验证 / 已知不足
+
+1. **compact 分支没在真机窄窗口跑过**（Studio 视口固定 1624×1003），只有代码路径。
+2. **`CoinsReserved` 提示没在实机触发过** —— 需要在清点窗口内点升级；逻辑与文案已接线。
+3. `WHG_render` 的**单格增量耗时没有单独打点**（只有全量 7.1ms 的数字）。
+4. CTA 文案变长（`PLACE BID  9,000,000`）在 0.44 宽按钮里靠 `TextScaled`，未逐档目视。
+5. 交接文档 §6 Q15（"禁买 vs 预留余额"）已由本版回答：选预留余额。
