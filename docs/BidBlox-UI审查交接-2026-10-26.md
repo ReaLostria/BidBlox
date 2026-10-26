@@ -1,4 +1,4 @@
-# Bid Blox · UI 改造与审查交接（2026-10-26）
+﻿# Bid Blox · UI 改造与审查交接（2026-10-26）
 
 > 用途：把这一份交给 Qwen，让它**在看过上一轮报告的基础上，重新审 UI**。
 > 上一轮它的代码判断有 3 处失真（我列在 §5），所以这次先在 §4 给出「本次改动的证据」，再在 §6 给出「请你审什么」。
@@ -81,6 +81,48 @@ elements.bidButton.Text = Loc.get("AUCTION_BID_PLACE") .. "  " .. Util.commaForm
 
 新增 Loc 键 1 个：`AUCTION_NEXT_BID = "Next valid bid: {1}"`。
 
+### 2.4 状态广播合并（`Core/AuctionRoom.lua`）
+
+服务端原来在每个变动点（tick / NPC 决策 / 玩家出价 / 结算）都给房内每人推一份**完整快照**，12 个调用点。一次出价风暴里同一帧可能推 3~5 份。
+
+改成 **0.1 秒合并窗口 + 阶段切换强制立即发送**：
+
+```lua
+local BROADCAST_COALESCE = 0.10
+
+function RoomClass:broadcastState(immediate)
+    if immediate then ... 直接发 ... end
+    if self._broadcastPending then return end      -- 窗口内的重复触发直接丢弃
+    self._broadcastPending = true
+    local epoch = self._broadcastEpoch + 1
+    self._broadcastEpoch = epoch
+    task.delay(BROADCAST_COALESCE, function()
+        if self._broadcastEpoch ~= epoch then return end   -- 已被更新的窗口取代
+        self._broadcastPending = false
+        if self.phase == Phases.Expired then return end
+        for _, player in ipairs(self:getOccupantPlayers()) do
+            Net.fireClient(player, "UpdateRoomState", self:getSnapshotFor(player))
+        end
+    end)
+end
+```
+
+- 传 `immediate = true` 的 7 处：`openBid`(1) / `resolveBid`(2) / `abortBid`(1) / `commitHaul`(1) / `resetToWaiting`(1) / `removePlayer`(1) —— **阶段切换绝不延迟**
+- 走合并的 4 处：`placePlayerBid` / `startLoop`(2) / `tickBidding`
+- **payload 形状完全没变**（仍是 `getSnapshotFor` 全量），客户端零改动。真正的增量（`RoomStatic` / `RoomDelta`）留到下一轮。
+
+### 2.5 清点窗口内禁止买升级（`Bootstrap.server.lua`）
+
+原来只在 `phase == "Bidding"` 时挡。但清点窗口（45 秒）里买升级会把钱花掉，等 `commitHaul` 扣款时余额不足 → **赢了却拿不到货**。现在 `Bidding` 与 `HaulSelection` 都挡：
+
+```lua
+if buyRoom and (buyRoom.phase == "Bidding" or buyRoom.phase == "HaulSelection") then
+    -- InventoryActionFailed / AuctionInProgress
+end
+```
+
+这比做完整 escrow（预冻结）便宜得多，且把风险窗口直接关掉。
+
 ---
 
 ## 3. 修掉的两个真 bug
@@ -112,8 +154,11 @@ Bid 记录字段是 `bidderUserId`，而我上一版写成 `bid.userId` → `did
 | 语法 | `py -3 tools/lua_syntax_check.py src\*.lua` → 本次 2/2、4/4 文件 clean |
 | 模块加载 | Studio `require` 遍历 → `RS 35/35 | SS 13/13 | bad=0` |
 | 竞价页实机截图 | 见对话附图：环形 19 秒 / 当前价 3,001 / Highest: Tobias / Next valid bid: 3,062 / CTA `PLACE BID 3,062` / 4 个 NPC 小视口 / 3 行流水 |
-| 提交 | `c092244`（本次 UI）、`3a3f105`（XP）、`6e1636b`（锁/排序） |
+| 提交 | `c092244`（本次 UI）、`3a3f105`（XP）、`6e1636b`（锁/排序）、`1a3292b`（广播合并 + 清点期禁买升级） |
 | 源码镜像 | `https://github.com/ReaLostria/BidBlox`（`src/` 是真源） |
+| 启动日志 | `BidBlox: Ready - v0.0.1 Beta | 10 garages | persistence=ON`，无客户端报错；`RS 35/35 | SS 13/13` |
+| 帧耗时打点（Q9） | 物品栏格子墙首帧：`WHG_render 4.61 ms  grid=12x8  items=18` → 落在「3~8ms 该做脏格增量」区间 |
+| 清点页盲盒 | 实机点格子 → 该格从 `?` 变为物品图标，其余保持 `?`；行仍是 `???` + 品质色 |
 
 ---
 
@@ -156,6 +201,11 @@ Bid 记录字段是 `bidderUserId`，而我上一版写成 `bid.userId` → `did
 
 ### F. 一句话结论
 12. 就现在这个状态，你会不会把它当作「可上线的 UI 基线」？如果不会，**只列 3 件必须做完的事**。
+
+### G. 本轮新增的两处非 UI 改动（也请过一眼）
+13. 广播合并窗口 100ms：**会不会让「NPC 加价 → 客户端看到「Vera raised to X」」出现可感知的成批到达**（3 条流水同时出现）？如果会，`BROADCAST_COALESCE` 取值该怎么定（现在是 0.10）？
+14. `immediate = true` 的 7 个调用点，我按「阶段切换 / 玩家进出房」挑的：**还有没有漏掉的，比如 `tickBidding` 里提前落锤那一刻**？漏掉会表现为「结算慢了 100ms」。
+15. 清点窗口禁买升级 —— 这条把 escrow 的风险窗口关掉了，但**代价是玩家在 45 秒内不能升级**。你觉得这个取舍合规吗，还是应该改成「允许但预留余额」？
 
 ---
 

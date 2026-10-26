@@ -340,7 +340,7 @@ function RoomClass:removePlayer(player, silent)
 	if not silent then
 		print(string.format("BidBlox: [%s] left [%s]", player.Name, self.id))
 	end
-	self:broadcastState()
+	self:broadcastState(true)
 	return true
 end
 
@@ -403,7 +403,7 @@ function RoomClass:openBid(player)
 		})
 	end
 
-	self:broadcastState()
+	self:broadcastState(true)
 	self:startLoop()
 	return true
 end
@@ -695,7 +695,7 @@ function RoomClass:resolveBid()
 			haulSeconds = Config.Auction.HAUL_DURATION,
 		})
 
-		self:broadcastState()
+		self:broadcastState(true)
 		return "PlayerWon"
 	end
 
@@ -780,7 +780,7 @@ function RoomClass:resolveBid()
 	print(string.format("BidBlox: Warehouse [%s] settled - %s (winner=%s, price=%d, no charge to player)",
 		self.id, reason, tostring(self.highestBidderName), price))
 
-	self:broadcastState()
+	self:broadcastState(true)
 
 	-- 展示结束后回到待机
 	local token = self.runToken
@@ -805,7 +805,7 @@ function RoomClass:abortBid(reason)
 	self.highestBidderKind = ""
 	self.bids = {}
 	print(string.format("BidBlox: [%s] warehouse bidding aborted - %s (no charge)", self.id, tostring(reason)))
-	self:broadcastState()
+	self:broadcastState(true)
 	return true
 end
 
@@ -988,7 +988,7 @@ function RoomClass:commitHaul(player, uids)
 	print(string.format("BidBlox: [%s] haul committed - kept %d (value %d), discarded %d, paid %d, profit %d",
 		player.Name, keptCount, keptValue, discardedCount, self.finalPrice, keptValue - self.finalPrice))
 
-	self:broadcastState()
+	self:broadcastState(true)
 
 	local token = self.runToken
 	task.delay(Config.Auction.RESULT_DURATION, function()
@@ -1135,7 +1135,7 @@ function RoomClass:resetToWaiting()
 			self.registry.pushPlayerData(player)
 		end
 	end
-	self:broadcastState()
+	self:broadcastState(true)
 end
 
 -- ===== 房间超时 =====
@@ -1312,10 +1312,37 @@ function RoomClass:getSummary()
 	}
 end
 
-function RoomClass:broadcastState()
-	for _, player in ipairs(self:getOccupantPlayers()) do
-		Net.fireClient(player, "UpdateRoomState", self:getSnapshotFor(player))
+-- 状态广播：默认走 0.1 秒合并窗口。
+-- 一次出价会让 tick、NPC 决策、玩家出价多处同时触发广播，合并后同一帧只发一份完整快照。
+-- 阶段切换（Bidding → HaulSelection → Done）必须传 immediate=true，否则结算那一帧会晚 100ms 才到客户端。
+-- 注意：payload 形状完全没变（仍是 getSnapshotFor 的全量），所以客户端不需要改；真正的增量（RoomStatic/RoomDelta）留到下一轮。
+local BROADCAST_COALESCE = 0.10
+
+function RoomClass:broadcastState(immediate)
+	local players = self:getOccupantPlayers()
+	if immediate then
+		self._broadcastPending = false
+		self._broadcastEpoch = (self._broadcastEpoch or 0) + 1
+		for _, player in ipairs(players) do
+			Net.fireClient(player, "UpdateRoomState", self:getSnapshotFor(player))
+		end
+		return
 	end
+
+	if self._broadcastPending then return end
+	self._broadcastPending = true
+	local epoch = (self._broadcastEpoch or 0) + 1
+	self._broadcastEpoch = epoch
+
+	task.delay(BROADCAST_COALESCE, function()
+		if not self._broadcastPending then return end
+		if self._broadcastEpoch ~= epoch then return end
+		self._broadcastPending = false
+		if self.phase == AuctionRoom.Phases.Expired then return end
+		for _, player in ipairs(self:getOccupantPlayers()) do
+			Net.fireClient(player, "UpdateRoomState", self:getSnapshotFor(player))
+		end
+	end)
 end
 
 function RoomClass:destroy()

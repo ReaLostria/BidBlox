@@ -655,9 +655,11 @@ Net.onServerEvent("BuyUpgrade", function(player, payload)
 		return
 	end
 
-	-- 竞价进行中不许买升级（会改容量/属性，边拍边改会破坏结算假设）
+	-- 竞价 / 清点窗口内都不许买升级：
+	-- 1) Bidding 期间买会改容量，破坏"占格 vs 容量"的结算假设；
+	-- 2) HaulSelection 期间买会把钱花掉，等 commitHaul 扣款时余额不足 → 赢了却拿不到货（escrow 洞）。
 	local buyRoom = RoomManager.getPlayerRoom(player)
-	if buyRoom and buyRoom.phase == "Bidding" then
+	if buyRoom and (buyRoom.phase == "Bidding" or buyRoom.phase == "HaulSelection") then
 		Net.fireClient(player, "GameEvent", "InventoryActionFailed", {
 			action = "BuyUpgrade", reason = "AuctionInProgress", text = auctionBlockedText(),
 		})
