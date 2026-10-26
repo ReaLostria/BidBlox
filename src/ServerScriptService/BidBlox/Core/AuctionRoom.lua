@@ -712,7 +712,7 @@ function RoomClass:resolveBid()
 		totalValue = self.totalValue,
 		isLocalWinner = false,
 		localCharged = 0,
-		didBid = (#self.bids > 0),
+		didBid = false,
 		xpGained = 0,
 	}
 
@@ -730,20 +730,22 @@ function RoomClass:resolveBid()
 
 	for _, player in ipairs(self:getOccupantPlayers()) do
 		local data = self.registry.getPlayerData(player)
+		-- 该玩家是否真的出过价（Bid 记录的字段是 bidderUserId，不是 userId）
+		local didLocalBid = false
+		for _, bid in ipairs(self.bids) do
+			if bid.bidderUserId == player.UserId then
+				didLocalBid = true
+				break
+			end
+		end
+		local xpAwarded = 0
+
 		if data then
 			data.losses += 1
 			data.stats.roundsPlayed += 1
 
 			-- B2：输也保底给经验 —— 但必须真的出过价。
 			-- 否则 Tier1（房费 0）可以进房一直不出价、反复输来白拿 XP。
-			local didLocalBid = false
-			for _, bid in ipairs(self.bids) do
-				if bid.userId == player.UserId then
-					didLocalBid = true
-					break
-				end
-			end
-			local xpAwarded = 0
 			if didLocalBid and lossXp > 0 then
 				data:addXp(lossXp)
 				xpAwarded = lossXp
@@ -770,15 +772,8 @@ function RoomClass:resolveBid()
 				self.registry.saveProfile(player, "WarehouseEnd")
 			end
 		end
-		local didLocalBid = false
-		for _, bid in ipairs(self.bids) do
-			if bid.bidderUserId == player.UserId then
-				didLocalBid = true
-				break
-			end
-		end
 		result.didBid = didLocalBid
-		result.xpGained = (data ~= nil) and lossXp or 0
+		result.xpGained = xpAwarded
 		Net.fireClient(player, "AuctionResult", result)
 	end
 

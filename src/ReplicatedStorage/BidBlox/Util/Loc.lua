@@ -355,6 +355,7 @@ Loc.Locales = {
 		SETTINGS_TOGGLE     = "{1}: {2}",
 		LEADERBOARD_ROW      = "#{1}  {2}  -  {3}",
 		AUCTION_TIME_VALUE  = "{1}s",
+	AUCTION_NEXT_BID = "Next valid bid: {1}",
 		TEXT_UNKNOWN        = "???",
 		STAT_LEVEL          = "LEVEL",
 		STAT_LUCK           = "LUCK",

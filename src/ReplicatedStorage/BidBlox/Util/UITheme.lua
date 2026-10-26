@@ -98,6 +98,32 @@ function UITheme.button(props)
 	if props.stroke then
 		Util.addStroke(button, props.strokeColor or UITheme.Colors.SurfaceAlt, props.strokeThickness or Config.UI.STROKE_THICKNESS)
 	end
+	-- 按压反馈：UIScale 缩放（不改 Size，避免触发布局重排）。全局一处，所有按钮自动获得手感。
+	if props.pressFx ~= false then
+		local scale = Instance.new("UIScale")
+		scale.Scale = 1
+		scale.Parent = button
+		local function pressDown()
+			if not button.Active then return end
+			Util.tween(scale, { Scale = 0.94 }, 0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		end
+		local function pressUp()
+			Util.tween(scale, { Scale = 1 }, 0.15, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		end
+		button.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				pressDown()
+			end
+		end)
+		button.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				pressUp()
+			end
+		end)
+		button:GetPropertyChangedSignal("Active"):Connect(pressUp)
+	end
 	return button
 end
 

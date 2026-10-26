@@ -16,6 +16,7 @@ local Util = require(BidBlox:WaitForChild("Util"):WaitForChild("Util"))
 local Quality = require(BidBlox:WaitForChild("Modules"):WaitForChild("Quality"))
 local ConfigAssets = require(BidBlox:WaitForChild("ConfigAssets"))
 
+local RunService = game:GetService("RunService")
 local UIBuilder = {}
 
 local ItemViewport = require(script.Parent.ItemViewport)
@@ -1673,53 +1674,48 @@ function UIBuilder.buildAuctionPage(parent)
 		position = UDim2.new(margin, 0, bidTop, 0), zIndex = 3,
 	})
 
-	local bc = Cursor.new(0.5, 0.10)
+	-- 左：环形倒计时（24 段刻度），右：大字当前价 + 最高价标签 + 下一手有效价
+	local ring = UIBuilder.ringTimer(bidCard, {
+		name = "BidRing",
+		size = UDim2.new(0.34, 0, 0.74, 0),
+		position = UDim2.new(0.18, 0, 0.50, 0),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		zIndex = 4, maxTextSize = 30,
+	})
+
+	local priceX = 0.36
 	local currentCaption = UITheme.label({
 		name = "CurrentCaption", text = Loc.get("AUCTION_CURRENT"), color = C.TextMuted,
-		size = UDim2.new(0.9, 0, 0.10, 0),
-		position = UDim2.new(0.5, 0, bc:nextY(0.10, 0.02), 0),
-		anchorPoint = Vector2.new(0.5, 0), maxTextSize = 15, zIndex = 4,
+		size = UDim2.new(0.60, 0, 0.10, 0),
+		position = UDim2.new(priceX, 0, 0.10, 0),
+		xAlign = Enum.TextXAlignment.Left, maxTextSize = 14, zIndex = 4,
 	})
 	currentCaption.Parent = bidCard
 
 	local currentBid = UITheme.label({
 		name = "CurrentBid", text = "0", color = C.Accent,
-		size = UDim2.new(0.9, 0, 0.30, 0),
-		position = UDim2.new(0.5, 0, bc:nextY(0.30, 0.02), 0),
-		anchorPoint = Vector2.new(0.5, 0), maxTextSize = 56, zIndex = 4,
+		size = UDim2.new(0.60, 0, 0.32, 0),
+		position = UDim2.new(priceX, 0, 0.22, 0),
+		xAlign = Enum.TextXAlignment.Left, maxTextSize = 52, zIndex = 4,
 	})
 	currentBid.Parent = bidCard
 
 	local highestLabel = UITheme.label({
 		name = "HighestLabel", text = Loc.get("AUCTION_NO_BIDS"), color = C.TextMuted,
-		size = UDim2.new(0.9, 0, 0.10, 0),
-		position = UDim2.new(0.5, 0, bc:nextY(0.10, 0.05), 0),
-		anchorPoint = Vector2.new(0.5, 0), maxTextSize = 20, zIndex = 4,
+		size = UDim2.new(0.60, 0, 0.11, 0),
+		position = UDim2.new(priceX, 0, 0.56, 0),
+		xAlign = Enum.TextXAlignment.Left, maxTextSize = 18, zIndex = 4,
 	})
 	highestLabel.Parent = bidCard
 
-	local timerTrack = UITheme.frame({
-		name = "TimerTrack", color = C.SurfaceHi,
-		size = UDim2.new(0.86, 0, 0.030, 0),
-		position = UDim2.new(0.5, 0, bc:nextY(0.030, 0.015), 0),
-		anchorPoint = Vector2.new(0.5, 0),
-		cornerRadius = UDim.new(1, 0), zIndex = 4,
+	local nextBidLabel = UITheme.label({
+		name = "NextBidLabel", text = "", color = C.TextDim,
+		size = UDim2.new(0.60, 0, 0.12, 0),
+		position = UDim2.new(priceX, 0, 0.71, 0),
+		xAlign = Enum.TextXAlignment.Left, maxTextSize = 15, zIndex = 4,
 	})
-	timerTrack.Parent = bidCard
+	nextBidLabel.Parent = bidCard
 
-	local timerFill = UITheme.frame({
-		name = "TimerFill", color = C.AccentAlt,
-		size = UDim2.fromScale(1, 1), cornerRadius = UDim.new(1, 0), zIndex = 5,
-	})
-	timerFill.Parent = timerTrack
-
-	local timerLabel = UITheme.label({
-		name = "TimerLabel", text = "", color = C.AccentAlt,
-		size = UDim2.new(0.9, 0, 0.10, 0),
-		position = UDim2.new(0.5, 0, bc:nextY(0.10, 0), 0),
-		anchorPoint = Vector2.new(0.5, 0), maxTextSize = 18, zIndex = 4,
-	})
-	timerLabel.Parent = bidCard
 
 	local npcTop = bidTop + bidH + gap
 	local npcCard = UIBuilder.card({
@@ -1851,8 +1847,8 @@ function UIBuilder.buildAuctionPage(parent)
 	elements.summaryDetail = summaryDetail
 	elements.currentBid = currentBid
 	elements.highestLabel = highestLabel
-	elements.timerFill = timerFill
-	elements.timerLabel = timerLabel
+	elements.ring = ring
+	elements.nextBidLabel = nextBidLabel
 	elements.npcLabels = npcLabels
 	elements.npcSlots = npcSlots
 	elements.npcViewports = npcViewports
@@ -1905,6 +1901,176 @@ function UIBuilder.buildAuctionPage(parent)
 	elements.feedCard = feedCard
 	elements.feedRows = feedRows
 return page, elements
+end
+
+-- ================= 微动效组件（阶段二） =================
+-- 按钮按压反馈：所有走 UITheme.button 的按钮已经有，这里是给自绘热区（卡片 Hit）补的同一个手感。
+-- 用 UIScale 缩放而不是改 Size，避免触发 UIGridLayout / UIListLayout 重排。
+function UIBuilder.pressFx(target, opts)
+	opts = opts or {}
+	local pressScale = opts.pressScale or 0.94
+	local restScale = opts.restScale or 1
+	local downTime = opts.downTime or 0.08
+	local upTime = opts.upTime or 0.16
+	local scale = target:FindFirstChildOfClass("UIScale")
+	if not scale then
+		scale = Instance.new("UIScale")
+		scale.Scale = restScale
+		scale.Parent = target
+	end
+	local function tweenTo(value, time, style)
+		Util.tween(scale, { Scale = value }, time, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	end
+	local conns = {}
+	local function connect(signal, fn)
+		local conn = signal:Connect(fn)
+		table.insert(conns, conn)
+	end
+	connect(target.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			tweenTo(pressScale, downTime)
+		end
+	end)
+	connect(target.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			tweenTo(restScale, upTime, Enum.EasingStyle.Back)
+		end
+	end)
+	-- 禁用态自动回弹（改 Active 之后不需要每个调用点手动复位）
+	connect(target:GetPropertyChangedSignal("Active"), function()
+		if not target.Active then tweenTo(restScale, upTime, Enum.EasingStyle.Back) end
+	end)
+	return {
+		scale = scale,
+		destroy = function()
+			for _, conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
+		end,
+	}
+end
+
+-- 数字滚动：把一个 TextLabel 的数字从当前值缓动到目标值（金币、当前价、总价值都用它）
+-- opts: { duration=0.35, prefix="", suffix="", format=nil }
+function UIBuilder.rollNumber(label, targetValue, opts)
+	opts = opts or {}
+	if not label then return end
+	local duration = opts.duration or 0.35
+	local format = opts.format or function(value) return Util.commaFormat(math.floor(value + 0.5)) end
+	targetValue = tonumber(targetValue) or 0
+
+	local existing = label:GetAttribute("RollValue")
+	if existing == nil then existing = targetValue end
+	if math.abs(existing - targetValue) < 0.5 then
+		label.Text = (opts.prefix or "") .. format(targetValue) .. (opts.suffix or "")
+		label:SetAttribute("RollValue", targetValue)
+		return
+	end
+
+	local token = (label:GetAttribute("RollToken") or 0) + 1
+	label:SetAttribute("RollToken", token)
+	label:SetAttribute("RollValue", targetValue)
+
+	local from = existing
+	local startClock = os.clock()
+	local conn
+	conn = RunService.Heartbeat:Connect(function()
+		if label:GetAttribute("RollToken") ~= token or not label.Parent then
+			conn:Disconnect()
+			return
+		end
+		local alpha = math.clamp((os.clock() - startClock) / duration, 0, 1)
+		local eased = 1 - (1 - alpha) * (1 - alpha)
+		local value = from + (targetValue - from) * eased
+		label.Text = (opts.prefix or "") .. format(value) .. (opts.suffix or "")
+		if alpha >= 1 then
+			label.Text = (opts.prefix or "") .. format(targetValue) .. (opts.suffix or "")
+			label:SetAttribute("RollValue", targetValue)
+			conn:Disconnect()
+		end
+	end)
+	return function() pcall(function() conn:Disconnect() end) end
+end
+
+-- 环形倒计时：24 段刻度环，比线性进度条更能"读秒"，也不需要贴图。
+-- props: { name, size, position, anchorPoint, zIndex, segments=24, thickness=, radius=, trackColor=, fillColor= }
+function UIBuilder.ringTimer(parent, props)
+	props = props or {}
+	local segments = props.segments or 24
+	local holder = UITheme.frame({
+		name = props.name or "RingTimer",
+		color = C.SurfaceHi,
+		transparency = props.transparency or 1,
+		size = props.size or UDim2.fromScale(0.2, 0.2),
+		position = props.position,
+		anchorPoint = props.anchorPoint or Vector2.new(0.5, 0.5),
+		cornerRadius = UDim.new(1, 0),
+		zIndex = props.zIndex or 4,
+	})
+	holder.Parent = parent
+	holder.ClipsDescendants = false
+
+	local fillColor = props.fillColor or C.AccentAlt
+	local trackColor = props.trackColor or C.SurfaceHi
+	local thickness = props.thickness or 5
+
+	local ticks = {}
+	for index = 1, segments do
+		local angle = (index - 1) / segments * math.pi * 2 - math.pi / 2
+		local tick = UITheme.frame({
+			name = "Tick" .. index, color = trackColor,
+			size = UDim2.new(0, thickness, 0, thickness * 2.2),
+			cornerRadius = UDim.new(1, 0),
+			zIndex = (props.zIndex or 4) + 1,
+		})
+		tick.AnchorPoint = Vector2.new(0.5, 1)
+		tick.Position = UDim2.new(0.5 + math.cos(angle) * 0.5, 0, 0.5 + math.sin(angle) * 0.5, 0)
+		tick.Rotation = math.deg(angle) + 90
+		tick.Parent = holder
+		ticks[index] = tick
+	end
+
+	local centerLabel = UITheme.label({
+		name = "RingLabel", text = "", color = fillColor,
+		size = UDim2.fromScale(0.72, 0.42),
+		position = UDim2.fromScale(0.5, 0.5),
+		anchorPoint = Vector2.new(0.5, 0.5),
+		maxTextSize = props.maxTextSize or 26, zIndex = (props.zIndex or 4) + 2,
+	})
+	centerLabel.Parent = holder
+
+	local api = { frame = holder, ticks = ticks, label = centerLabel, _lit = -1 }
+
+	function api.setFraction(fraction)
+		fraction = math.clamp(tonumber(fraction) or 0, 0, 1)
+		local lit = math.ceil(fraction * segments)
+		if lit == api._lit then return end
+		api._lit = lit
+		for index, tick in ipairs(ticks) do
+			if index <= lit then
+				tick.BackgroundColor3 = fillColor
+				tick.BackgroundTransparency = 0
+			else
+				tick.BackgroundColor3 = trackColor
+				tick.BackgroundTransparency = 0.45
+			end
+		end
+	end
+
+	function api.setText(text, color)
+		centerLabel.Text = text or ""
+		if color then centerLabel.TextColor3 = color end
+	end
+
+	function api.setFillColor(color)
+		fillColor = color
+		centerLabel.TextColor3 = color
+		api._lit = -1
+		api.setFraction(api.fraction or 0)
+	end
+
+	api.setFraction(1)
+	return api
 end
 
 -- ================= 清点页 =================

@@ -6,6 +6,7 @@ local Net = require(BidBlox:WaitForChild("Util"):WaitForChild("Net"))
 local Loc = require(BidBlox:WaitForChild("Util"):WaitForChild("Loc"))
 local Util = require(BidBlox:WaitForChild("Util"):WaitForChild("Util"))
 local Config = require(BidBlox:WaitForChild("Config"))
+local UIBuilder = require(BidBlox:WaitForChild("UI"):WaitForChild("UIBuilder"))
 local PlayerState = require(BidBlox:WaitForChild("Modules"):WaitForChild("PlayerState"))
 local SoundManager = require(BidBlox:WaitForChild("Util"):WaitForChild("SoundManager"))
 local CharacterViewport = require(BidBlox:WaitForChild("UI"):WaitForChild("CharacterViewport"))
@@ -170,7 +171,7 @@ local function render(elements)
 		Loc.get("WAREHOUSE_ITEMS", { tostring(room.itemCount or 0) }),
 		Loc.get("WAREHOUSE_START") .. " " .. Util.commaFormat(room.startingPrice or 0))
 
-	elements.currentBid.Text = Util.commaFormat(room.highestBid or 0)
+	UIBuilder.rollNumber(elements.currentBid, room.highestBid or 0, { duration = 0.4 })
 
 	if (room.bidCount or 0) == 0 then
 		elements.highestLabel.Text = Loc.get("AUCTION_NO_BIDS")
@@ -185,8 +186,32 @@ local function render(elements)
 
 	local duration = math.max(1, room.bidDuration or 30)
 	local ratio = math.clamp((room.bidTimeLeft or 0) / duration, 0, 1)
-	elements.timerFill.Size = UDim2.fromScale(ratio, 1)
-	elements.timerLabel.Text = Loc.get("AUCTION_TIME_VALUE", { tostring(math.floor(room.bidTimeLeft or 0)) })
+	local secondsLeft = math.floor(room.bidTimeLeft or 0)
+	if elements.ring then
+		elements.ring.setFraction(ratio)
+		elements.ring.setText(tostring(secondsLeft),
+			(secondsLeft <= 5) and Config.UI.COLORS.Negative or Config.UI.COLORS.AccentAlt)
+	end
+
+	-- 下一手有效价：与服务器 placePlayerBid 的 minStep 口径保持一致
+	if elements.nextBidLabel then
+		local highest = room.highestBid or 0
+		local starting = room.startingPrice or 0
+		if highest <= 0 then
+			elements.nextBidLabel.Text = Loc.get("AUCTION_NEXT_BID", { Util.commaFormat(starting) })
+			elements.nextBidLabel.TextColor3 = Config.UI.COLORS.TextDim
+			if elements.bidButton then
+				elements.bidButton.Text = Loc.get("AUCTION_BID_PLACE") .. "  " .. Util.commaFormat(starting)
+			end
+		else
+			local step = math.max(Config.Economy.BID_INCREMENT or 1, math.ceil(highest * 0.02))
+			elements.nextBidLabel.Text = Loc.get("AUCTION_NEXT_BID", { Util.commaFormat(highest + step) })
+			elements.nextBidLabel.TextColor3 = Config.UI.COLORS.TextMuted
+			if elements.bidButton then
+				elements.bidButton.Text = Loc.get("AUCTION_BID_PLACE") .. "  " .. Util.commaFormat(highest + step)
+			end
+		end
+	end
 
 	for index, label in ipairs(elements.npcLabels) do
 		local npc = room.npcs and room.npcs[index]
