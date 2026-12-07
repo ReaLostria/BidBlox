@@ -7,6 +7,23 @@ Roblox 拍卖经营游戏《Bid Blox》的**代码快照**，专供代码审阅�
 
 ---
 
+## AI 内容生产工作流（`content-tools/`）
+
+本仓库除了游戏源码，还包含一套**多 Agent 协作的内容生产流水线**：四个分工不同的 Bot 接力产出结构化内容草稿，其中审校 Bot 会对上游的每一条事实断言做机器校验，不通过就带着**具体错误位置**打回重写。
+
+| Bot | 职责 | 产出 |
+|---|---|---|
+| Bot1 调研员 | 从 `src/` 与 `docs/` 抽取可验证事实（配置值、规则、数值），建立事实库 | `01_brief.json` |
+| Bot2 撰稿 | 只用事实库里的事实写作，逐条标注出处 | `02_draft_vN.json` |
+| Bot3 审校 | 事实探针 + 风格检查，输出 blocker/warning 与**重写指令** | `03_review_vN.json` |
+| Bot4 制作 | 通过后打包成可发布素材（标题/正文/封面/标签/字幕分段） | `04_output/production_pack.json` |
+
+- 运行入口：`content-tools/run_content_pipeline.ps1`（Windows PowerShell 5.1 可跑，无第三方依赖）
+- 完整说明：[`content-tools/README.md`](content-tools/README.md)
+- 现成运行记录：[`content-tools/runs/demo_run_01/`](content-tools/runs/demo_run_01/) —— 首稿被拦 5 条，重写后通过，含逐轮 JSON 与日志
+
+---
+
 ## 给审阅者的三条关键事实
 
 1. **`src/` 是真源。** 真实的 Roblox place 通过 [Rojo](https://rojo.space/) 与本目录双向同步；磁盘上这份代码就是线上跑的那份，不存在"另一个版本"。
@@ -41,6 +58,7 @@ src/
   StarterPlayer/StarterPlayerScripts/GameClient.client.lua   客户端事件中枢
   ReplicatedFirst/BidBloxLoading/                            加载画面
 content-tools/             NPC 与道具的程序化建模生成器（纯 Luau，跑在 Studio 里建模型）
+                           + 多 Agent 内容生产流水线（agents/ · runs/ · run_content_pipeline.ps1）
 docs/                      设计文档、历史审查报告、审计结论
 ```
 
